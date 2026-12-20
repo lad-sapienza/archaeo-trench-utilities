@@ -24,6 +24,7 @@ class ArchaeoTrenchPlugin:
         self._quota_manager = None
         self._cb_dock = None
         self._cb_action: QAction | None = None
+        self._cb_watcher = None
 
     # ------------------------------------------------------------------
     # QGIS plugin lifecycle
@@ -32,6 +33,9 @@ class ArchaeoTrenchPlugin:
     def initGui(self):
         from .quota import QuotaManager
         self._quota_manager = QuotaManager(self._iface)
+        from .dock_context_browser import ContextSetWatcher
+        self._cb_watcher = ContextSetWatcher(self._iface)
+        self._cb_watcher.openRequested.connect(self._open_context_browser_on)
 
         plugins_menu = self._iface.pluginMenu()
         self._menu = QMenu("ArchaeoTrench Utilities", self._iface.mainWindow())
@@ -158,10 +162,14 @@ class ArchaeoTrenchPlugin:
             except Exception:
                 pass
         if self._cb_dock is not None:
-            self._cb_dock.disconnect_project()
+            self._cb_dock.disconnect_watcher()
             self._iface.removeDockWidget(self._cb_dock)
             self._cb_dock.deleteLater()
             self._cb_dock = None
+        if self._cb_watcher is not None:
+            self._cb_watcher.disconnect_all()
+            self._cb_watcher.deleteLater()
+            self._cb_watcher = None
         self._cb_action = None
         if self._toolbar:
             self._iface.mainWindow().removeToolBar(self._toolbar)
@@ -204,12 +212,17 @@ class ArchaeoTrenchPlugin:
         from .compat import RIGHT_DOCK_AREA
         if self._cb_dock is None:
             from .dock_context_browser import ContextBrowserDock
-            self._cb_dock = ContextBrowserDock(self._iface, self._iface.mainWindow())
+            self._cb_dock = ContextBrowserDock(self._iface, self._cb_watcher, self._iface.mainWindow())
             self._iface.addDockWidget(RIGHT_DOCK_AREA, self._cb_dock)
             self._cb_dock.visibilityChanged.connect(self._on_cb_visibility)
         self._cb_dock.setUserVisible(bool(checked))
         if checked:
             self._cb_dock.reload()
+
+    def _open_context_browser_on(self, set_name: str):
+        """A set group indicator was clicked: show the dock on that set."""
+        self.toggle_context_browser(True)
+        self._cb_dock.activate(set_name)
 
     def _on_cb_visibility(self, visible: bool):
         if self._cb_action is not None and self._cb_dock is not None:

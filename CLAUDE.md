@@ -1,0 +1,72 @@
+# ArchaeoTrench Utilities — notes for Claude Code
+
+QGIS plugin of LAD-Sapienza for excavation projects (developed for Çuka e Ajtoit). User documentation is in `README.md`; `ArchaeoTrenchUtilities_START.md` is the **original brief** (when the plugin was still called CAjDeployer) and is kept for history only: where it disagrees with the code or the README, the code and the README win.
+
+## Layout
+
+```
+archaeotrench_utilities/      the plugin package (copied/symlinked into the QGIS plugins dir)
+  plugin.py                   entry point: menu, toolbar, action runners, dock + watcher lifetime
+  compat.py                   Qt5/Qt6 and QGIS 3/4 shims — every Qt enum comes from here
+  deploy.py schema.py project_builder.py   Deploy new trench
+  sync.py export_schema.py styles.py git_manager.py   template ⇄ project
+  context.py dialog_context.py             Add context… (one group per context, legacy approach)
+  context_browser.py dock_context_browser.py   Context browser (context sets as groups)
+  quota.py dialog_quota.py                 Auto-elevation from a DEM
+  sb_*.py dialog_sb_*.py                   Section Builder (independent of the template system)
+  icons/ styles/                           Tabler SVG icons (recoloured at runtime), bundled QMLs
+tests/test_context_browser.py headless test of the Context browser
+release.sh                    bump version, tag, push → GitHub Actions builds the release zip
+```
+
+The template (`schema.sql` + QML style sets) lives outside the repo, in `~/.archaeotrench/` (cloned from `lad-sapienza/caj-archeo-trench`). It is the single source of truth for styles: never copy QMLs into trench folders.
+
+## Conventions
+
+- **Support QGIS 3.16 → 4.x.** No third-party Python packages: stdlib + QGIS API only. Any Qt enum, renamed method or QGIS-4 namespace change goes through `compat.py` (add a constant there rather than writing `Qt.Something` in a module).
+- **Lazy QGIS imports** inside functions in logic modules, so their pure parts can be imported and tested without QGIS.
+- **Never keep layer references across Qt event boundaries.** Keep layer ids (or a group custom property) and look layers up in `QgsProject` when needed — this avoids crashes on project close / QGIS shutdown.
+- **Loading a QML wipes the layer's custom properties.** Don't use layer custom properties to recognise plugin layers; group custom properties and project variables survive.
+- **Project variables** use the `at_` prefix (`at_active_style`, `at_dem_layer`, `at_cb_active`, …); Section Builder uses `sb_`.
+- GeoPackage metadata/aux tables written with `sqlite3` (`aTrench_settings`, `aTrench_context_sets`) are **not** registered in `gpkg_contents`, so *Save schema to template* ignores them.
+- UI is built in code (no `.ui` files), in English. Each feature has a logic module and a `dialog_*.py` / `dock_*.py`.
+- Keep `README.md` in step with user-visible changes (menu table, feature section, module overview).
+
+## Context browser — how it works
+
+- A **context set** shown on the map = a layer-tree group named after the set, with one layer per table (`BROWSER_TABLES`: elevations, detail, contexts, elev_change) named `{table} · {set}`.
+- Filtering is on the **provider** (`setSubsetString('"context" IN (...)')`), not in the renderer.
+- Group custom properties: `archaeotrench/cb_set` (set name), `archaeotrench/cb_contexts` (JSON list shown), `archaeotrench/cb_dirty` (`"1"` = unsaved, group displayed as `name *`). Active set: project variable `at_cb_active`. Saved sets: table `aTrench_context_sets (name, context)` in the trench GeoPackage.
+- `ContextSetWatcher` (created in `initGui`, lives with the plugin even when the dock is closed) adds the Layers-panel indicators, syncs renames done in the Layers panel to the saved set (reverting a name already in use), emits `setSelected` when a set group/layer is clicked or becomes current, and `projectChanged` on read/clear. Its `root.nameChanged` handler must stay cheap; **don't connect `root.customPropertyChanged`** — setting a property on a freshly inserted group then crashed QGIS 3.34 with a layer-tree view attached.
+- The dock only edits the *active* set; ticks are debounced (150 ms) and applied by `set_group_contexts()`.
+- `migrate_legacy()` turns the single `Context browser` group of the first version (vars `at_cb_layers`, `at_cb_contexts`) into an unsaved set.
+
+### GeoPackage quirk (QGIS 3.34 / GDAL 3.8) — read before touching filters
+
+GeoPackage layers that come back from a saved project (when the project has more than one layer of the same file) display fine, but after `setSubsetString()` every query fails with `unable to open database file` and `featureCount()` returns `-1`. `setDataSource()` doesn't help, and neither does rebuilding the layers in the `readProject` handler. Layers created in the session once the project is open work. Hence:
+
+- `_SESSION_LAYER_IDS` records layers created by the plugin in this session (cleared by `forget_session_layers()` on project read/clear, because ids survive save/reopen).
+- Any other layer is rebuilt by `_rebuild_layers()` on its first filter change: all new layers first, then all old layers removed together, then the whole group re-checked; up to three passes, because removing an old layer can break a connection a new one was sharing. A few GDAL errors in the log at that moment are expected.
+- Replacing layers inside a `readProject` handler corrupted memory (QGIS aborted at the next project save): defer such work with `QTimer.singleShot(0, …)`.
+
+Reproduced headless with plain QGIS calls (no plugin code), so it is not specific to the plugin; check whether newer QGIS releases still need it before removing the workaround.
+
+## Tests
+
+```bash
+QT_QPA_PLATFORM=offscreen <qgis-python> tests/test_context_browser.py . /tmp/atu-test
+```
+
+`<qgis-python>` is the Python QGIS runs (in the QGIS Python console: `import sys; sys.executable`; on Debian/Ubuntu with the `python3-qgis` package it is the system `python3`). The test builds a throw-away GeoPackage and a fake template, redirects `HOME` into the work directory (the real `~/.archaeotrench` is never touched), drives the plugin through a minimal fake `iface` and prints one `ok`/`FAIL` line per check, ending with `ALL OK`. It is timing-sensitive around the quirk above: run it a few times after changing filter or layer-replacement code, and also without `-X faulthandler` (which hid one failure once).
+
+Fake-iface gotchas: keep a Python reference to the `QgsLayerTreeModel` given to the `QgsLayerTreeView` (otherwise it is garbage-collected and QGIS segfaults), and map nodes to view indexes with `view.node2index()` (the view uses a proxy model).
+
+## Release
+
+`./release.sh [major|minor|patch|x.y.z]` bumps `metadata.txt`, commits, tags `vX.Y.Z` and pushes; `.github/workflows/release.yml` builds the zip. Distributed directly to the team, not on the QGIS plugin repository.
+
+## Open work
+
+- Orthophotos per set (one raster layer per set, e.g. a VRT built from the orthophotos of its contexts) — how orthophotos are organised in the field archive is still to be decided.
+- Sets filled from BraDypUS phases (writing `aTrench_context_sets`).
+- Context browser not yet tried on macOS or on QGIS 4 / Qt6.

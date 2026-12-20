@@ -127,9 +127,11 @@ else:
 # QToolButton.ToolButtonPopupMode
 # ---------------------------------------------------------------------------
 if _QT6:
-    TOOLBTN_MENU_POPUP = QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    TOOLBTN_MENU_POPUP    = QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    TOOLBTN_INSTANT_POPUP = QToolButton.ToolButtonPopupMode.InstantPopup
 else:
-    TOOLBTN_MENU_POPUP = QToolButton.MenuButtonPopup  # type: ignore[attr-defined]
+    TOOLBTN_MENU_POPUP    = QToolButton.MenuButtonPopup   # type: ignore[attr-defined]
+    TOOLBTN_INSTANT_POPUP = QToolButton.InstantPopup      # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
 # QDialog.exec — renamed from exec_() in PyQt6

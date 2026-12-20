@@ -29,7 +29,7 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 |---|---|
 | **Deploy new trench…** | Create a GeoPackage + QGIS project from the template |
 | **Add context…** | Add a context layer group to the current project |
-| **Context browser** | Side panel: tick contexts to show them, switch elevations/detail on and off, save sets (e.g. phases) |
+| **Context browser** | Side panel: context sets (e.g. phases) as layer groups; tick contexts, save, rename, switch elevations/detail on and off per set |
 | **Settings…** | View/edit per-project settings and template repository URLs |
 | **Auto-elevation…** | Auto-populate an elevation field by sampling a DEM raster |
 | **Sync from template…** | Add missing fields and refresh styles from the template |
@@ -89,25 +89,43 @@ Multiple style sets are supported. If more than one is available, the dialog off
 
 ### Context browser
 
-A dock panel (toggle it from the toolbar) that replaces the one-group-per-context approach of *Add context…* for viewing and plotting. Instead of 3 layers per context — 60 layers for a 20-context phase plan — it keeps **one layer per table** in a `Context browser` group and rewrites their provider filter with the ticked contexts:
+A dock panel (toolbar icon with three stacked layers, or *Plugins → ArchaeoTrench Utilities → Context browser*) for viewing and plotting contexts. It replaces the one-group-per-context approach of *Add context…* — 3 layers per context, 60 layers for a 20-context phase plan — with **one group per context set** (e.g. a phase), holding one layer per table (`elevations`, `detail`, `contexts`, `elev_change`) whose provider filter is
 
 ```sql
 "context" IN ('101', '102', '115')
 ```
 
-Because the filter is applied by the data provider (not by the renderer, as in the `filer-by-context-name` style set), the layers really contain only the selected contexts: attribute table, identify, selection, zoom-to-layer and exports all honour it, and context names are matched exactly (no `@layer_name` regex, so `1001` is never read as `100`).
+Because the filter is applied by the data provider (not by the renderer, as in the `filer-by-context-name` style set), the layers really contain only those contexts: attribute table, identify, selection, zoom-to-layer and exports all honour it, and context names are matched exactly (no `@layer_name` regex, so `1001` is never read as `100`). The `Gen` layers are never filtered: keep digitising there.
+
+**Sets on map** (top of the panel)
 
 | Control | What it does |
 |---|---|
-| **Set** | Saved selections, e.g. the contexts of a phase. *Save…* stores the ticked contexts under a name, *Delete* removes the set (not the contexts). Sets live in the GeoPackage table `aTrench_context_sets (name, context)`, so they travel with the data and can later be filled from BraDypUS. |
-| **Search** | Filters the list; *All / None / Invert* act only on the listed contexts. |
-| **From map** | Ticks the contexts of the features selected on the map, in any layer with a `context` field. |
-| **Zoom** | Zooms to the contexts shown. |
-| **Show** | Switches elevations, detail, contexts and elevation changes on and off. |
+| list | The set groups in the project; selecting one makes it the **active set**. Selecting or clicking the group (or one of its layers) in the Layers panel does the same. |
+| **Add** | Puts a saved set on the map as a new group (sets already on the map are greyed out). |
+| **New…** | Asks for a name and creates an empty, unsaved set. |
+| **Rename…** | Renames the group, its layers and the saved set. Renaming the group in the Layers panel does the same; a name already in use is refused and reverted. |
+| **Remove** | Removes the group and its layers from the map; the saved set is kept (asks first if there are unsaved changes). |
+| **Save** / **Revert** | Writes the ticked contexts to the saved set / discards unsaved changes. |
+| **More → Delete a saved set** | Deletes a set from the GeoPackage; if it is on the map it stays there as unsaved. |
 
-The browser layers are created on the first tick and styled from the active style set (falling back to `default` if that set filters on `@layer_name`). The `Gen` layers are never filtered: keep digitising there. The selection is stored in the project variable `at_cb_contexts`, the browser layer ids in `at_cb_layers`; the filter is also saved in the layer datasource, so the project shows the same contexts when opened without the plugin.
+**Contexts** (bottom): every context of the trench with its type; ticking edits the active set and the map follows at once. Unsaved changes are marked with `*` after the group name until *Save*. Search filters the list (*All / None / Invert* act on the listed contexts only), *From map* ticks the contexts of the features selected on the map, *Zoom* zooms to the active set, and *Show in this set* switches elevations, detail, contexts and elevation changes on and off **for the active set only**. The same context can belong to several sets; the order of the groups in the Layers panel decides what is drawn on top.
 
-*QGIS 3.34 / GDAL 3.8 workaround:* GeoPackage layers that come back from a saved project (when it has more than one layer of the same file) accept a new filter but then fail every query with `unable to open database file`. On the first filter change after a project is opened, the browser therefore rebuilds its layers (same name, style, position and visibility). See `_recreate_layer()` in `context_browser.py`.
+Each set group carries a clickable indicator in the Layers panel (after its name) that opens the panel on that set.
+
+**Storage.** Saved sets live in the GeoPackage table `aTrench_context_sets (name, context)`, so they travel with the data (and can later be filled from BraDypUS); like `aTrench_settings` it is not registered in `gpkg_contents`. What each group shows is kept in custom properties of the group, saved in the `.qgz`:
+
+| Group property | Content |
+|---|---|
+| `archaeotrench/cb_set` | set name (key in `aTrench_context_sets`) |
+| `archaeotrench/cb_contexts` | JSON list of the contexts shown |
+| `archaeotrench/cb_dirty` | `1` when they differ from the saved set |
+
+The active set is stored in the project variable `at_cb_active`. The filter is also saved in each layer's datasource, so the project shows the same contexts when opened without the plugin. Projects made with the first version of the browser (one fixed `Context browser` group, variables `at_cb_layers` / `at_cb_contexts`) are migrated on load to an unsaved set called "Context browser".
+
+New set layers get the template style of the active style set, matched on the table name (falling back to `default` when that set filters on `@layer_name`), and are named `{table} · {set}` so that *Sync from template* still finds their QML.
+
+*QGIS 3.34 / GDAL 3.8 workaround.* GeoPackage layers that come back from a saved project (when it has more than one layer of the same file) display fine, but after a new filter every query fails with `unable to open database file`. On the first filter change after a project is opened, the browser therefore rebuilds the set layers (same name, style, position and visibility), checks them, and rebuilds again (up to three passes) any that does not answer; a few such GDAL errors may appear in the log at that moment. See `_rebuild_layers()` in `context_browser.py`.
 
 ### Auto-elevation
 
@@ -308,8 +326,8 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `sync.py` | Schema diff + style sync: template → open project |
 | `export_schema.py` | Schema + style export: open project → template |
 | `context.py` | Add-context logic (new layer group + deferred style application) |
-| `context_browser.py` | Context browser: provider filter, browser layers, saved sets |
-| `dock_context_browser.py` | Context browser dock panel |
+| `context_browser.py` | Context browser logic: set groups, provider filters, saved sets (pure helpers testable without QGIS) |
+| `dock_context_browser.py` | Context browser dock panel + `ContextSetWatcher` (Layers-panel indicators, rename sync) |
 | `dialog_settings.py` | Settings dialog (project + template config, adopt flow) |
 | `styles.py` | QML file resolution and application; style-set enumeration |
 | `quota.py` | DEM-based elevation auto-population; safe layer-ID pattern |

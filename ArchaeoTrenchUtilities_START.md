@@ -1,5 +1,7 @@
 # CAjDeployer — QGIS Plugin for Çuka e Ajtoit
 
+> **Historical brief.** This is the original specification the plugin was built from, when it was still called CAjDeployer. Much of it has since changed (the template moved to `~/.archaeotrench/` with `schema.sql` + QML style sets, `_meta` became `aTrench_settings`, the changelog/migration system was replaced by *Sync from template*). For the current state see `README.md` (user documentation) and `CLAUDE.md` (architecture, conventions, tests, known QGIS quirks). Section 6 below was added later and describes the Context browser.
+
 ## Project overview
 
 **CAjDeployer** is a QGIS plugin for the archaeological excavation at Çuka e Ajtoit (Albania), developed at LAD-Sapienza. It automates the creation of standardised QGIS projects for new trenches, manages style updates across existing projects, and tracks schema migrations on the reference GeoPackage.
@@ -303,6 +305,10 @@ Adds a layer group for a new excavation context to the currently open trench pro
    - Name it `{context_name} {Layer Type}` (e.g. `c100 Elevations`)
    - Add to project (not to legend), then add to the group
    - Apply matching QML from the active style set via the same `_match_qml` logic used by `styles.py`
+
+### 6. Context browser (added December 2026)
+
+Replaces *Add context* for viewing and plotting. A dock panel manages **context sets** (e.g. phases): each set on the map is one layer-tree group named after the set, with one layer per table (`elevations`, `detail`, `contexts`, `elev_change`) filtered on the provider with `"context" IN (...)`. Ticking contexts in the panel edits the active set; changes are marked `*` until saved to the GeoPackage table `aTrench_context_sets (name, context)`. Sets can be added, created, renamed (also from the Layers panel), removed and deleted; elevations/detail/contexts/elevation changes are switched on and off per set. Logic in `context_browser.py`, UI and Layers-panel indicators in `dock_context_browser.py`; details in `README.md` and `CLAUDE.md`.
 
 ---
 
