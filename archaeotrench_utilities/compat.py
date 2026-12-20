@@ -98,6 +98,16 @@ else:
     UNCHECKED = Qt.Unchecked  # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
+# Qt.ItemDataRole / Qt.DockWidgetArea
+# ---------------------------------------------------------------------------
+if _QT6:
+    USER_ROLE       = Qt.ItemDataRole.UserRole
+    RIGHT_DOCK_AREA = Qt.DockWidgetArea.RightDockWidgetArea
+else:
+    USER_ROLE       = Qt.UserRole              # type: ignore[attr-defined]
+    RIGHT_DOCK_AREA = Qt.RightDockWidgetArea   # type: ignore[attr-defined]
+
+# ---------------------------------------------------------------------------
 # Qt.GlobalColor
 # ---------------------------------------------------------------------------
 if _QT6:

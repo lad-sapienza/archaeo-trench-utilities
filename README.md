@@ -29,6 +29,7 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 |---|---|
 | **Deploy new trench…** | Create a GeoPackage + QGIS project from the template |
 | **Add context…** | Add a context layer group to the current project |
+| **Context browser** | Side panel: tick contexts to show them, switch elevations/detail on and off, save sets (e.g. phases) |
 | **Settings…** | View/edit per-project settings and template repository URLs |
 | **Auto-elevation…** | Auto-populate an elevation field by sampling a DEM raster |
 | **Sync from template…** | Add missing fields and refresh styles from the template |
@@ -85,6 +86,28 @@ Each excavation context (e.g. `c100`, `c101`) gets its own layer group pointing 
 3. Applies the matching QML style from the template, deferred via `QTimer` so QGIS's own post-load style initialisation does not overwrite it.
 
 Multiple style sets are supported. If more than one is available, the dialog offers a dropdown; otherwise it reports the single set being used.
+
+### Context browser
+
+A dock panel (toggle it from the toolbar) that replaces the one-group-per-context approach of *Add context…* for viewing and plotting. Instead of 3 layers per context — 60 layers for a 20-context phase plan — it keeps **one layer per table** in a `Context browser` group and rewrites their provider filter with the ticked contexts:
+
+```sql
+"context" IN ('101', '102', '115')
+```
+
+Because the filter is applied by the data provider (not by the renderer, as in the `filer-by-context-name` style set), the layers really contain only the selected contexts: attribute table, identify, selection, zoom-to-layer and exports all honour it, and context names are matched exactly (no `@layer_name` regex, so `1001` is never read as `100`).
+
+| Control | What it does |
+|---|---|
+| **Set** | Saved selections, e.g. the contexts of a phase. *Save…* stores the ticked contexts under a name, *Delete* removes the set (not the contexts). Sets live in the GeoPackage table `aTrench_context_sets (name, context)`, so they travel with the data and can later be filled from BraDypUS. |
+| **Search** | Filters the list; *All / None / Invert* act only on the listed contexts. |
+| **From map** | Ticks the contexts of the features selected on the map, in any layer with a `context` field. |
+| **Zoom** | Zooms to the contexts shown. |
+| **Show** | Switches elevations, detail, contexts and elevation changes on and off. |
+
+The browser layers are created on the first tick and styled from the active style set (falling back to `default` if that set filters on `@layer_name`). The `Gen` layers are never filtered: keep digitising there. The selection is stored in the project variable `at_cb_contexts`, the browser layer ids in `at_cb_layers`; the filter is also saved in the layer datasource, so the project shows the same contexts when opened without the plugin.
+
+*QGIS 3.34 / GDAL 3.8 workaround:* GeoPackage layers that come back from a saved project (when it has more than one layer of the same file) accept a new filter but then fail every query with `unable to open database file`. On the first filter change after a project is opened, the browser therefore rebuilds its layers (same name, style, position and visibility). See `_recreate_layer()` in `context_browser.py`.
 
 ### Auto-elevation
 
@@ -285,6 +308,8 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `sync.py` | Schema diff + style sync: template → open project |
 | `export_schema.py` | Schema + style export: open project → template |
 | `context.py` | Add-context logic (new layer group + deferred style application) |
+| `context_browser.py` | Context browser: provider filter, browser layers, saved sets |
+| `dock_context_browser.py` | Context browser dock panel |
 | `dialog_settings.py` | Settings dialog (project + template config, adopt flow) |
 | `styles.py` | QML file resolution and application; style-set enumeration |
 | `quota.py` | DEM-based elevation auto-population; safe layer-ID pattern |
@@ -296,6 +321,8 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `compat.py` | Qt5 / Qt6 / QGIS 3 / QGIS 4 compatibility shims |
 
 Each `sb_*`/feature module has a matching `dialog_*.py` with its UI.
+
+`tests/test_context_browser.py` drives the context browser in a headless QGIS (see its docstring for how to run it).
 
 ---
 

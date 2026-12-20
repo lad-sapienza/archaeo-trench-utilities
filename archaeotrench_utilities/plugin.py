@@ -22,6 +22,8 @@ class ArchaeoTrenchPlugin:
         self._toolbar = None
         self._sb_menu: QMenu | None = None
         self._quota_manager = None
+        self._cb_dock = None
+        self._cb_action: QAction | None = None
 
     # ------------------------------------------------------------------
     # QGIS plugin lifecycle
@@ -59,6 +61,13 @@ class ArchaeoTrenchPlugin:
             self.run_add_context,
             "library-plus",
         ))
+        self._cb_action = self._add_action(
+            "Context browser",
+            "Show or hide the panel that filters contexts, elevations and detail by ticking contexts",
+            self.toggle_context_browser,
+            "stack-2",
+        )
+        self._cb_action.setCheckable(True)
         self._add_action(
             "Auto-elevation…",
             "Activate automatic DEM-based elevation population for the elevations layer",
@@ -148,6 +157,12 @@ class ArchaeoTrenchPlugin:
                 self._quota_manager.deactivate()
             except Exception:
                 pass
+        if self._cb_dock is not None:
+            self._cb_dock.disconnect_project()
+            self._iface.removeDockWidget(self._cb_dock)
+            self._cb_dock.deleteLater()
+            self._cb_dock = None
+        self._cb_action = None
         if self._toolbar:
             self._iface.mainWindow().removeToolBar(self._toolbar)
             self._toolbar.deleteLater()
@@ -184,6 +199,21 @@ class ArchaeoTrenchPlugin:
     def run_add_context(self):
         from .dialog_context import AddContextDialog
         exec_dialog(AddContextDialog(self._iface.mainWindow()))
+
+    def toggle_context_browser(self, checked: bool = True):
+        from .compat import RIGHT_DOCK_AREA
+        if self._cb_dock is None:
+            from .dock_context_browser import ContextBrowserDock
+            self._cb_dock = ContextBrowserDock(self._iface, self._iface.mainWindow())
+            self._iface.addDockWidget(RIGHT_DOCK_AREA, self._cb_dock)
+            self._cb_dock.visibilityChanged.connect(self._on_cb_visibility)
+        self._cb_dock.setUserVisible(bool(checked))
+        if checked:
+            self._cb_dock.reload()
+
+    def _on_cb_visibility(self, visible: bool):
+        if self._cb_action is not None and self._cb_dock is not None:
+            self._cb_action.setChecked(self._cb_dock.isUserVisible())
 
     def run_settings(self):
         from .dialog_settings import SettingsDialog
