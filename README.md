@@ -35,6 +35,7 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 | **Save schema to template…** | Export the current schema and styles back to the template |
 | **Template repository…** | Download, update, or publish the shared template via git / ZIP |
 | **Central repository → Prepare trench…** | *Prototype.* Add and fill `uuid`/`trench` in an existing trench GeoPackage (backup first, safe to repeat) |
+| **Central repository → Status and lock…** | *Prototype.* Central revision, site, who holds the trench, local changes; take or release the soft lock |
 | **Central repository → Download trench…** | *Prototype.* Replace the local features with the central copy (refuses if there are unpublished local changes; backup first) |
 | **Central repository → Publish trench…** | *Prototype.* Send the trench GeoPackage to the central PostGIS (see [Central repository](#central-repository-prototype)) |
 | **Section Builder →** | Submenu: New section, Manage DEMs, Generate section, Populate elevation labels (see [Section Builder](#section-builder)) |
@@ -179,7 +180,10 @@ The plugin always edits the local GeoPackage; a central PostGIS (schema `gis`, [
 
 5. **Download trench…** is the mirror image: it reads the trench with `gis.download_trench` (read only) and applies it as a diff by `uuid` in one SQLite transaction — unchanged features are not touched (fids stay), changed ones updated, new ones inserted, features no longer central deleted; the spatial indexes are kept consistent. It refuses when the GeoPackage has unpublished local changes (its fingerprint differs from `base_fingerprint`; a freshly deployed empty GeoPackage counts as clean) unless you confirm *Download anyway*; a `*.bak.gpkg` backup (SQLite backup API, safe with WAL) is made before writing, and nothing is written when the revision is already the one you have. Layers must not be in edit mode. A GeoPackage still missing `uuid`/`trench` asks for **Prepare trench…**; missing attribute columns ask for **Sync from template**. Afterwards `base_revision`, `base_fingerprint` and `last_download_at` are updated.
 
-Not done yet: locks, row-level security, history, BraDypUS views.
+6. **Site and context numbering.** `gis.trenches` has an informational `site` column and a `ctx_pattern` regex (POSIX, matched in full, e.g. `BAS-[0-9]+`; empty = no check). The context numbers of a trench must match it: the pre-check lists the offenders locally (`context number does not follow the trench numbering`) and the server refuses the publication (`ATU_CONTEXT_PATTERN`). Numbers are unique across the whole database, sites separated by prefix.
+7. **Status and lock…** shows the central revision, who published it, the local base revision and whether a newer revision exists, and the lock. The lock is a **soft lock**: informative only, it never blocks publishing or downloading (the revision check protects the data). *Take trench* tells colleagues you are working on it (optional note); taking one held by someone else asks first and tells them; the publish result and the Check button mention a lock held by another person. The database role is the identity (`current_user`).
+
+Not done yet: row-level security, history, BraDypUS views.
 
 ---
 
@@ -347,13 +351,13 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `central_precheck.py` | Central repository: local pre-checks before publishing |
 | `central_apply.py` | Central repository: diff-by-uuid write of a downloaded trench into the GeoPackage (one transaction, working R-tree functions) |
 | `central_migrate.py` | Central repository: prepare an existing GeoPackage (uuid/trench columns, backup, restore on failure) |
-| `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` | Prepare, Publish and Download trench dialogs |
+| `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` / `dialog_central_status.py` | Prepare, Publish, Download and Status-and-lock dialogs |
 | `icons.py` | Theme-aware Tabler icon loading (palette-based SVG recolouring) |
 | `compat.py` | Qt5 / Qt6 / QGIS 3 / QGIS 4 compatibility shims |
 
 Each `sb_*`/feature module has a matching `dialog_*.py` with its UI.
 
-`tests/test_central_precheck.py`, `tests/test_central_migrate.py`, `tests/test_central_publish.py` and `tests/test_central_download.py` (the last two need Docker) cover the central repository; `tests/proto_central.py` is the QGIS-free server-side check with timings.
+`tests/test_central_precheck.py`, `tests/test_central_migrate.py`, `tests/test_central_publish.py`, `tests/test_central_download.py` and `tests/test_central_lock.py` (the last three need Docker; they use a private QGIS settings name so test connections never reach your profile) cover the central repository; `tests/proto_central.py` is the QGIS-free server-side check with timings.
 
 `tests/test_context_browser.py` drives the context browser in a headless QGIS (see its docstring for how to run it).
 

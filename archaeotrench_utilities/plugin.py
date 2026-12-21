@@ -110,6 +110,11 @@ class ArchaeoTrenchPlugin:
         act_publish.triggered.connect(self.run_central_publish)
         self._central_menu.addAction(act_publish)
         self._actions.append(act_publish)
+        act_status = QAction(themed_icon("lock"), "Status and lock…", self._iface.mainWindow())
+        act_status.setToolTip("Central revision, who holds the trench, local changes; take or release the soft lock")
+        act_status.triggered.connect(self.run_central_status)
+        self._central_menu.addAction(act_status)
+        self._actions.append(act_status)
         act_download = QAction(themed_icon("cloud-download"), "Download trench…", self._iface.mainWindow())
         act_download.setToolTip("Replace this trench's features with the central PostGIS copy (backup first)")
         act_download.triggered.connect(self.run_central_download)
@@ -264,6 +269,10 @@ class ArchaeoTrenchPlugin:
     def run_central_publish(self):
         from .dialog_central_publish import CentralPublishDialog
         exec_dialog(CentralPublishDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_status(self):
+        from .dialog_central_status import CentralStatusDialog
+        exec_dialog(CentralStatusDialog(self._iface, self._iface.mainWindow()))
 
     def run_central_download(self):
         from .dialog_central_download import CentralDownloadDialog

@@ -52,6 +52,11 @@ MESSAGES = {
     "ATU_LOCAL_DIRTY":
         "This GeoPackage has changes that were never published; downloading would "
         "overwrite them. Publish first, or download anyway (a backup is made).",
+    "ATU_LOCKED":
+        "Trench {trench} is held by {held_by} since {held_at}.",
+    "ATU_CONTEXT_PATTERN":
+        "Context {context} ({table}) does not follow the numbering of trench {trench} "
+        "(expected: {pattern}).",
     "ATU_MISSING_UUID": "Features without uuid in {table}.",
     "ATU_DUPLICATE_UUID": "Duplicate uuid {uuid} in {table}.",
 }
@@ -156,6 +161,52 @@ def central_schema_version(connection_name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Status and soft lock
+# ---------------------------------------------------------------------------
+
+def _q(s) -> str:
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _call(connection_name, statement):
+    rows = execute_sql(connection_name, "SELECT %s::text;" % statement)
+    try:
+        return json.loads(rows[0][0])
+    except Exception:
+        raise CentralError("Unexpected answer from the server: %r" % (rows,))
+
+
+def trench_status(trench: str, connection_name: str) -> dict:
+    """Central state of a trench: site, ctx_pattern, revision, lock, versions."""
+    return _call(connection_name, "gis.trench_status(%s)" % _q(trench))
+
+
+def take_trench(trench: str, connection_name: str, force: bool = False, note: str | None = None) -> dict:
+    """Take the soft lock. Held by somebody else → CentralError ATU_LOCKED unless force."""
+    return _call(connection_name, "gis.take_trench(%s, %s, %s)" % (
+        _q(trench), "true" if force else "false", _q(note) if note else "NULL"))
+
+
+def release_trench(trench: str, connection_name: str, force: bool = False) -> dict:
+    return _call(connection_name, "gis.release_trench(%s, %s)" % (
+        _q(trench), "true" if force else "false"))
+
+
+def lock_text(lock: dict | None) -> str:
+    """One line about somebody else's lock ('' if none)."""
+    if not lock:
+        return ""
+    when = str(lock.get("held_at") or "")[:16].replace("T", " ")
+    note = (" — %s" % lock["note"]) if lock.get("note") else ""
+    return "held by %s since %s%s" % (lock.get("held_by"), when, note)
+
+
+def central_meta(connection_name: str) -> dict:
+    """All gis.meta key/values (schema_version, template_commit, …)."""
+    return {k: v for k, v in execute_sql(connection_name, "SELECT key, value FROM gis.meta")}
+
+
+# ---------------------------------------------------------------------------
 # Publish
 # ---------------------------------------------------------------------------
 
@@ -210,7 +261,8 @@ def publish_trench(gpkg_path: str, trench: str, connection_name: str,
     from . import central_precheck
     from .deploy import read_setting, write_setting, _plugin_version
 
-    problems = central_precheck.check_geopackage(gpkg_path, trench)
+    status = trench_status(trench, connection_name)      # also: unknown trench → clear error
+    problems = central_precheck.check_geopackage(gpkg_path, trench, status.get("ctx_pattern"))
     if problems:
         raise CentralError("%d problem(s) must be fixed before publishing:\n%s" % (
             len(problems), "\n".join(central_precheck.format_problems(problems, 15))),
@@ -252,9 +304,13 @@ def summarize_counts(result: dict) -> str:
     c = result.get("counts", {})
     tot = [sum(c[t][k] for t in c) for k in ("inserted", "updated", "deleted")]
     if not result.get("changed", True):
-        return "Nothing to publish: the central copy already matches (revision %s)." % result["revision"]
-    return "Published as revision %s: %d added, %d changed, %d deleted." % (
-        result["revision"], tot[0], tot[1], tot[2])
+        text = "Nothing to publish: the central copy already matches (revision %s)." % result["revision"]
+    else:
+        text = "Published as revision %s: %d added, %d changed, %d deleted." % (
+            result["revision"], tot[0], tot[1], tot[2])
+    if result.get("lock"):
+        text += "\nNote: the trench is %s." % lock_text(result["lock"])
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -306,9 +362,8 @@ def download_trench(gpkg_path: str, trench: str, connection_name: str,
         raise CentralError(MESSAGES["ATU_LOCAL_DIRTY"], "ATU_LOCAL_DIRTY", state)
 
     schema_version = read_setting(gpkg_path, "template_version") or "unknown"
-    q = lambda s: "'" + str(s).replace("'", "''") + "'"
     rows = execute_sql(connection_name, "SELECT gis.download_trench(%s, %s)::text;" %
-                       (q(trench), q(schema_version)))
+                       (_q(trench), _q(schema_version)))
     try:
         remote = json.loads(rows[0][0])
         tables = remote["tables"]

@@ -1,6 +1,7 @@
 -- ArchaeoTrench Utilities — central repository, schema `gis`.
 -- PROTOTYPE: publish_trench + download_trench only (no RLS, locks,
 -- history, BraDypUS views yet). See the central-repository spec.
+-- Optional informational key: INSERT INTO gis.meta VALUES ('template_commit', '<git short hash of the template>').
 -- Requires PostGIS. After installing: INSERT INTO gis.meta VALUES ('schema_version', '<template_version of schema.sql>');
 -- (currently 2026-12-20) — it must match the template, or publishing is refused.
 
@@ -15,6 +16,10 @@ CREATE TABLE IF NOT EXISTS gis.trenches (
     ctx_pattern text
 );
 
+-- `site` is informational (permissions, views, reports); `ctx_pattern` is a POSIX regex
+-- every context of the trench must match in full (e.g. '[0-9]+' or 'BAS-[0-9]+'); NULL = no check.
+ALTER TABLE gis.trenches ADD COLUMN IF NOT EXISTS site text;
+
 CREATE TABLE IF NOT EXISTS gis.trench_revisions (
     trench         text PRIMARY KEY REFERENCES gis.trenches ON UPDATE CASCADE,
     revision       integer NOT NULL DEFAULT 0,
@@ -22,6 +27,16 @@ CREATE TABLE IF NOT EXISTS gis.trench_revisions (
     schema_version text,
     published_at   timestamptz,
     published_by   text
+);
+
+-- Soft lock: tells people who is working on a trench. It never blocks publish or
+-- download (the revision guard protects the data); taking a trench held by someone
+-- else needs p_force, and the client asks for confirmation.
+CREATE TABLE IF NOT EXISTS gis.trench_locks (
+    trench  text PRIMARY KEY REFERENCES gis.trenches ON UPDATE CASCADE ON DELETE CASCADE,
+    held_by text NOT NULL DEFAULT current_user,
+    held_at timestamptz NOT NULL DEFAULT now(),
+    note    text
 );
 
 CREATE TABLE IF NOT EXISTS gis.publications (
@@ -138,6 +153,8 @@ DECLARE
     v_counts  jsonb := '{}'::jsonb;
     v_total   int := 0;
     v_bad     record;
+    v_pattern text;
+    v_lock    jsonb;
 BEGIN
     SELECT value INTO v_central FROM gis.meta WHERE key = 'schema_version';
     IF v_central IS DISTINCT FROM p_schema_version THEN
@@ -145,7 +162,8 @@ BEGIN
             jsonb_build_object('local', p_schema_version, 'central', v_central)::text;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM gis.trenches WHERE trench = p_trench) THEN
+    SELECT ctx_pattern INTO v_pattern FROM gis.trenches WHERE trench = p_trench;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
             jsonb_build_object('trench', p_trench)::text;
     END IF;
@@ -200,6 +218,16 @@ BEGIN
                 'table', v_t, 'uuid', v_bad.uuid, 'other', v_bad.other)::text;
         END IF;
 
+        IF v_pattern IS NOT NULL AND v_t <> 'limits' THEN
+            SELECT uuid, context INTO v_bad FROM _atu_stg
+             WHERE context !~ ('^(' || v_pattern || ')$') LIMIT 1;
+            IF FOUND THEN
+                RAISE EXCEPTION 'ATU_CONTEXT_PATTERN' USING DETAIL = jsonb_build_object(
+                    'table', v_t, 'uuid', v_bad.uuid, 'context', v_bad.context,
+                    'trench', p_trench, 'pattern', v_pattern)::text;
+            END IF;
+        END IF;
+
         -- upsert only rows that really changed
         EXECUTE format(
           'WITH u AS (
@@ -229,9 +257,14 @@ BEGIN
         DROP TABLE _atu_stg;
     END LOOP;
 
+    -- informative: somebody else holds the soft lock
+    SELECT jsonb_build_object('held_by', held_by, 'held_at', held_at, 'note', note) INTO v_lock
+      FROM gis.trench_locks WHERE trench = p_trench AND held_by <> current_user;
+
     -- nothing changed: no new revision
     IF v_total = 0 THEN
-        RETURN jsonb_build_object('revision', v_rev.revision, 'changed', false, 'counts', v_counts);
+        RETURN jsonb_build_object('revision', v_rev.revision, 'changed', false,
+                                  'counts', v_counts, 'lock', v_lock);
     END IF;
 
     UPDATE gis.trench_revisions
@@ -241,7 +274,8 @@ BEGIN
     INSERT INTO gis.publications (trench, revision, fingerprint, counts, client)
     VALUES (p_trench, v_rev.revision + 1, p_fingerprint, v_counts, p_client);
 
-    RETURN jsonb_build_object('revision', v_rev.revision + 1, 'changed', true, 'counts', v_counts);
+    RETURN jsonb_build_object('revision', v_rev.revision + 1, 'changed', true,
+                              'counts', v_counts, 'lock', v_lock);
 END $$;
 
 -- Read side of the round trip: the whole trench as JSON, same shape as the
@@ -294,4 +328,76 @@ BEGIN
         'trench', p_trench, 'revision', v_rev.revision, 'fingerprint', v_rev.fingerprint,
         'published_at', v_rev.published_at, 'published_by', v_rev.published_by,
         'tables', v_out);
+END $$;
+
+
+-- ---------------------------------------------------------------------------
+-- Soft lock and status
+-- ---------------------------------------------------------------------------
+
+-- Take (or refresh) the lock. Held by somebody else → ATU_LOCKED unless p_force.
+CREATE OR REPLACE FUNCTION gis.take_trench(
+    p_trench text, p_force boolean DEFAULT false, p_note text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE v gis.trench_locks%ROWTYPE; v_prev text;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM gis.trenches WHERE trench = p_trench) THEN
+        RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
+            jsonb_build_object('trench', p_trench)::text;
+    END IF;
+    INSERT INTO gis.trench_locks (trench) VALUES (p_trench) ON CONFLICT DO NOTHING;
+    SELECT * INTO v FROM gis.trench_locks WHERE trench = p_trench FOR UPDATE;
+    IF v.held_by <> current_user THEN
+        IF NOT p_force THEN
+            RAISE EXCEPTION 'ATU_LOCKED' USING DETAIL = jsonb_build_object(
+                'trench', p_trench, 'held_by', v.held_by, 'held_at', v.held_at, 'note', v.note)::text;
+        END IF;
+        v_prev := v.held_by;
+        UPDATE gis.trench_locks SET held_by = current_user, held_at = now(), note = p_note
+         WHERE trench = p_trench;
+    ELSE
+        UPDATE gis.trench_locks SET note = coalesce(p_note, note) WHERE trench = p_trench;
+    END IF;
+    RETURN jsonb_build_object('taken', true, 'previous_holder', v_prev);
+END $$;
+
+-- Release. Somebody else's lock → ATU_LOCKED unless p_force.
+CREATE OR REPLACE FUNCTION gis.release_trench(p_trench text, p_force boolean DEFAULT false)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE v gis.trench_locks%ROWTYPE;
+BEGIN
+    SELECT * INTO v FROM gis.trench_locks WHERE trench = p_trench FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('released', false);
+    END IF;
+    IF v.held_by <> current_user AND NOT p_force THEN
+        RAISE EXCEPTION 'ATU_LOCKED' USING DETAIL = jsonb_build_object(
+            'trench', p_trench, 'held_by', v.held_by, 'held_at', v.held_at, 'note', v.note)::text;
+    END IF;
+    DELETE FROM gis.trench_locks WHERE trench = p_trench;
+    RETURN jsonb_build_object('released', true, 'was_held_by', v.held_by);
+END $$;
+
+-- One read-only call for the status dialog and for the context-pattern pre-check.
+CREATE OR REPLACE FUNCTION gis.trench_status(p_trench text)
+RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE t gis.trenches%ROWTYPE; r gis.trench_revisions%ROWTYPE; l gis.trench_locks%ROWTYPE;
+BEGIN
+    SELECT * INTO t FROM gis.trenches WHERE trench = p_trench;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
+            jsonb_build_object('trench', p_trench)::text;
+    END IF;
+    SELECT * INTO r FROM gis.trench_revisions WHERE trench = p_trench;
+    SELECT * INTO l FROM gis.trench_locks WHERE trench = p_trench;
+    RETURN jsonb_build_object(
+        'trench', p_trench, 'site', t.site, 'ctx_pattern', t.ctx_pattern,
+        'revision', coalesce(r.revision, 0), 'published_at', r.published_at,
+        'published_by', r.published_by,
+        'lock', CASE WHEN l.trench IS NULL THEN NULL ELSE jsonb_build_object(
+            'held_by', l.held_by, 'held_at', l.held_at, 'note', l.note,
+            'mine', l.held_by = current_user) END,
+        'current_user', current_user,
+        'schema_version', (SELECT value FROM gis.meta WHERE key = 'schema_version'),
+        'template_commit', (SELECT value FROM gis.meta WHERE key = 'template_commit'));
 END $$;

@@ -20,6 +20,10 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 from qgis.core import QgsApplication, QgsProject, QgsProviderRegistry, QgsVectorLayer
 app = QgsApplication([], True)
+# QGIS settings do not follow HOME on macOS: use a private organisation/application name so
+# the test connections never reach the user's real QGIS profile.
+QgsApplication.setOrganizationName("ATU-TEST")
+QgsApplication.setApplicationName("ATU-TEST-%d" % os.getpid())
 app.initQgis()
 
 from archaeotrench_utilities import central, central_payload as cp, deploy
@@ -186,7 +190,7 @@ def main():
         from archaeotrench_utilities.dialog_central_publish import CentralPublishDialog
         dlg = CentralPublishDialog(None)
         check("dialog finds the GeoPackage and the connection",
-              dlg._gpkg == gp and dlg._conn.currentText() in ("atu_dead", "atu_test"), dlg._gpkg)
+              dlg._gpkg == gp and dlg._conn.currentText() in ("atu_dead", "atu_test"), (dlg._gpkg, gp, dlg._conn.currentText()))
         check("dialog shows state", "central revision 3" in dlg._state.text(), dlg._state.text())
         dlg._trench.setText("T1"); dlg._on_check()
         check("dialog check reports ready", "ready to publish" in dlg._log.toPlainText(), dlg._log.toPlainText())
@@ -218,6 +222,7 @@ def main():
                 break
     finally:
         sh(["docker", "stop", NAME])
+        QgsSettings().remove("PostgreSQL/connections")
     print("\n" + ("ALL OK" if not fails else "%d FAILED" % fails))
     app.exitQgis()
     sys.exit(1 if fails else 0)

@@ -23,6 +23,7 @@ DUPLICATE_UUID = "duplicate_uuid"
 EMPTY_CONTEXT = "empty_context"
 FOREIGN_TRENCH = "foreign_trench"
 MISSING_TABLE = "missing_table"
+CONTEXT_PATTERN = "context_pattern"
 
 
 def _validity_reason(geom):
@@ -38,15 +39,25 @@ def _validity_reason(geom):
     return ""
 
 
-def check_geopackage(gpkg_path, trench):
+def check_geopackage(gpkg_path, trench, ctx_pattern=None):
     """Return a list of problems: dicts {table, fid, context, code, detail}.
+
+    `ctx_pattern` (the trench's central regex, matched in full) adds a
+    CONTEXT_PATTERN problem for every context that does not follow it.
 
     An empty list means the GeoPackage can be sent. Reads the file through the
     QGIS OGR provider and never keeps layer references.
     """
+    import re
     from qgis.core import QgsVectorLayer, NULL
 
     problems = []
+    pattern = None
+    if ctx_pattern:
+        try:
+            pattern = re.compile(ctx_pattern)
+        except re.error:
+            pattern = None          # PostgreSQL syntax Python does not read: the server decides
 
     def add(table, fid, context, code, detail=""):
         problems.append({"table": table, "fid": fid, "context": context,
@@ -76,6 +87,8 @@ def check_geopackage(gpkg_path, trench):
 
             if table in CONTEXT_REQUIRED and not ctx:
                 add(table, fid, ctx, EMPTY_CONTEXT)
+            elif pattern and table in CONTEXT_REQUIRED and not pattern.fullmatch(ctx):
+                add(table, fid, ctx, CONTEXT_PATTERN, "expected %s" % ctx_pattern)
 
             if "trench" in names:
                 tr = feat["trench"]
@@ -101,6 +114,7 @@ def format_problems(problems, limit=50):
         EMPTY_GEOMETRY: "empty geometry", MISSING_UUID: "missing uuid",
         DUPLICATE_UUID: "duplicate uuid", EMPTY_CONTEXT: "empty context",
         FOREIGN_TRENCH: "belongs to another trench", MISSING_TABLE: "layer missing",
+        CONTEXT_PATTERN: "context number does not follow the trench numbering",
     }
     lines = []
     for p in problems[:limit]:

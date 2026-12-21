@@ -19,6 +19,10 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 from qgis.core import QgsApplication, QgsProject, QgsSettings, QgsVectorLayer
 app = QgsApplication([], True)
+# QGIS settings do not follow HOME on macOS: use a private organisation/application name so
+# the test connections never reach the user's real QGIS profile.
+QgsApplication.setOrganizationName("ATU-TEST")
+QgsApplication.setApplicationName("ATU-TEST-%d" % os.getpid())
 app.initQgis()
 
 from archaeotrench_utilities import central, central_apply, central_migrate, central_payload as cp, deploy
@@ -254,6 +258,7 @@ def main():
         QgsProject.instance().removeAllMapLayers()
     finally:
         sh(["docker", "stop", NAME])
+        QgsSettings().remove("PostgreSQL/connections")
     print("\n" + ("ALL OK" if not fails else "%d FAILED" % fails))
     app.exitQgis()
     sys.exit(1 if fails else 0)

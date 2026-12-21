@@ -131,20 +131,35 @@ class CentralPublishDialog(QDialog):
         if self._gpkg:
             from .deploy import read_setting
             local = read_setting(self._gpkg, "template_version")
+        from . import git_manager
+        meta = central.central_meta(conn)
+        commit = ""
+        if meta.get("template_commit"):
+            commit = "\nCentral template commit: %s (yours: %s)" % (
+                meta["template_commit"], git_manager.get_head_hash() or "unknown")
         QMessageBox.information(
             self, "Connection",
-            "Connected. Central schema version: %s\nThis GeoPackage: %s%s" % (
-                v, local or "unknown", "" if v == local else "\n\nThey differ: run Sync from template first."))
+            "Connected. Central schema version: %s\nThis GeoPackage: %s%s%s" % (
+                v, local or "unknown", commit,
+                "" if v == local else "\n\nThey differ: run Sync from template first."))
 
     def _on_check(self):
         p = self._params()
         if not p:
             return
-        trench, _ = p
+        trench, conn = p
         from . import central_precheck
         self._log.clear()
         self._say("Checking %s …" % Path(self._gpkg).name)
-        problems = central_precheck.check_geopackage(self._gpkg, trench)
+        pattern = None
+        try:
+            status = central.trench_status(trench, conn)
+            pattern = status.get("ctx_pattern")
+            if status.get("lock") and not status["lock"].get("mine"):
+                self._say("Note: the trench is %s." % central.lock_text(status["lock"]))
+        except central.CentralError as e:
+            self._say("Central checks skipped: %s" % e)
+        problems = central_precheck.check_geopackage(self._gpkg, trench, pattern)
         if problems:
             self._say("%d problem(s) — fix them, then check again:" % len(problems))
             for line in central_precheck.format_problems(problems, 200):
