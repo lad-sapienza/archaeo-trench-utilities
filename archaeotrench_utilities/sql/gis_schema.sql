@@ -1,18 +1,22 @@
--- ArchaeoTrench Utilities — central repository, schema `gis`.
+-- ArchaeoTrench Utilities — central repository, in the schema `gis`.
 -- PROTOTYPE: publish / download / soft lock only (no RLS, history, BraDypUS views yet).
 --
--- Installed by the plugin (Central repository → Set up repository…) or with
---   psql -d <database> -f gis_schema.sql
--- Safe to run again: everything is "create if missing" / "create or replace"; it never
--- drops or touches other schemas (e.g. the BraDypUS tables). It needs CREATE on the
--- database, and PostGIS (CREATE EXTENSION is skipped when it is already installed).
+-- Installed by the plugin (Central repository → Set up repository…), which first checks the
+-- preconditions below, or with:  psql -d <database> -f gis_schema.sql
+--
+-- PRECONDITIONS (provided by the server set-up, e.g. bdus-ops `bdus app gis <instance> <app> --write`;
+-- this script does NOT create them):
+--   * the PostGIS extension is installed in the database;
+--   * the schema `gis` exists and the installing role has USAGE and CREATE on it
+--     (it then owns what it creates here).
+--
+-- Safe to run again: everything is "create if missing" / "create or replace"; it never drops
+-- anything and never touches other schemas (e.g. the BraDypUS tables). Objects already created
+-- by another role can only be changed by that role (or a superuser).
 -- gis.meta.schema_version must equal the template's template_version, or publishing is
 -- refused: the plugin writes it at install time. 'template_commit' is optional.
 --
--- script_revision: 1
-
-CREATE EXTENSION IF NOT EXISTS postgis;
-CREATE SCHEMA IF NOT EXISTS gis;
+-- script_revision: 3
 
 CREATE TABLE IF NOT EXISTS gis.meta (key text PRIMARY KEY, value text NOT NULL);
 
@@ -409,5 +413,5 @@ BEGIN
 END $$;
 
 -- Which revision of this script is installed (the plugin compares it with its own copy).
-INSERT INTO gis.meta (key, value) VALUES ('script_revision', '1')
+INSERT INTO gis.meta (key, value) VALUES ('script_revision', '3')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;

@@ -3,8 +3,10 @@
 
     QT_QPA_PLATFORM=offscreen <qgis-python> tests/test_central_install.py /tmp/atu-install
 
-Throw-away PostGIS in Docker (localhost:55433) with a pre-existing "BraDypUS-like" table that
-must stay untouched, a superuser and an unprivileged role. Needs no GeoPackage.
+Throw-away PostGIS in Docker (localhost:55433), set up like bdus-ops does: PostGIS in the
+database, a pre-existing "BraDypUS-like" table that must stay untouched, the schema `gis` provided
+by the administrator. The plugin must NOT create schemas or extensions: it refuses when PostGIS or
+the schema is missing or the role cannot create objects there. Needs no GeoPackage.
 """
 import os, shutil, subprocess, sys, time
 
@@ -66,32 +68,87 @@ def main():
                         "INSERT INTO public.bradypus_us(nome) VALUES ('US 1'), ('US 2');"
                         "GRANT CONNECT ON DATABASE site_db TO limited;", db="site_db")
         check("fixtures: PostGIS and a BraDypUS-like table", rc == 0, e)
+        # db2: like a bdus-ops app database: PostGIS + schema gis, role with USAGE, CREATE on it only
+        rc, _, e = psql("CREATE DATABASE site_db2;")
+        rc, _, e = psql("CREATE EXTENSION postgis; CREATE SCHEMA gis; GRANT USAGE, CREATE ON SCHEMA gis TO limited;"
+                        "REVOKE CONNECT ON DATABASE site_db2 FROM PUBLIC; GRANT CONNECT ON DATABASE site_db2 TO limited;",
+                        db="site_db2")
+        check("fixtures: db2 provisioned like bdus-ops (schema gis, role with USAGE+CREATE)", rc == 0, e)
+        # db3: schema gis but no PostGIS
+        rc, _, e = psql("CREATE DATABASE site_db3;")
+        rc, _, e = psql("CREATE SCHEMA gis; GRANT CONNECT ON DATABASE site_db3 TO limited;", db="site_db3")
+        check("fixtures: db3 with schema gis but without PostGIS", rc == 0, e)
         st = QgsSettings()
-        for name, user in (("atu_admin", "postgres"), ("atu_limited", "limited")):
-            for k, v in (("host", "127.0.0.1"), ("port", str(PORT)), ("database", "site_db"), ("username", user),
+        for name, user, db in (("atu_admin", "postgres", "site_db"), ("atu_limited", "limited", "site_db"),
+                               ("atu_owner", "limited", "site_db2"), ("atu_nopostgis", "postgres", "site_db3")):
+            for k, v in (("host", "127.0.0.1"), ("port", str(PORT)), ("database", db), ("username", user),
                          ("password", "x"), ("saveUsername", "true"), ("savePassword", "true"), ("sslmode", "SslDisable")):
                 st.setValue("PostgreSQL/connections/%s/%s" % (name, k), v)
         central.list_connections()
 
-        # --- state of an empty server ------------------------------------------------
-        s = central_admin.repository_state("atu_admin")
-        check("empty server: not installed, connection fine", s["installed"] is False and s["user"] == "postgres", s)
-        check("bundled script has a revision", central_admin.bundled_revision() == "1", central_admin.bundled_revision())
-        check("needs_update on a bare server", central_admin.needs_update(s))
+        # --- the scope of action is fixed in advance ---------------------------------------------
+        check("the bundled script stays inside schema gis", central_admin.scope_violations(central_admin.bundled_script()) == [],
+              central_admin.scope_violations(central_admin.bundled_script()))
+        script = central_admin.bundled_script()
+        check("the shipped script creates no schema, extension or role and grants nothing",
+              not any(w in script.upper() for w in ("CREATE SCHEMA", "CREATE EXTENSION", "CREATE ROLE", "GRANT ", "REVOKE ")))
+        for bad in ("CREATE SCHEMA x;", "CREATE EXTENSION postgis;", "CREATE ROLE r;", "GRANT ALL ON gis.t TO x;",
+                    "DROP SCHEMA gis CASCADE;", "INSERT INTO public.t VALUES (1);", "UPDATE bradypus_us SET a=1;",
+                    "CREATE TABLE foo (a int);", "ALTER TABLE public.x ADD COLUMN a int;", "DELETE FROM public.x;",
+                    "ALTER DEFAULT PRIVILEGES IN SCHEMA gis GRANT SELECT ON TABLES TO x;", "SET search_path = public;"):
+            check("scope check rejects: " + bad, central_admin.scope_violations(bad) != [])
+        check("scope check accepts statements inside gis",
+              central_admin.scope_violations("CREATE TABLE gis.t (a int); DROP TRIGGER IF EXISTS x ON gis.t;") == [])
+        orig = central_admin.bundled_script
+        central_admin.bundled_script = lambda: "CREATE SCHEMA evil; " + orig()
+        res, e = err_of(central_admin.install, "atu_owner", "2026-12-20")
+        central_admin.bundled_script = orig
+        check("install refuses to send an out-of-scope script", e and e.code == "ATU_OUT_OF_SCOPE", e)
+        check("…and nothing was touched", psql("select count(*) from pg_namespace where nspname='evil'", "site_db2")[1] == "0")
 
-        # --- the dialog on a bare server -------------------------------------------------
+        # --- preconditions: PostGIS, schema gis, right to create (the plugin creates none of them) -------
+        s = central_admin.repository_state("atu_admin")
+        check("no schema gis: not installed, problem reported",
+              s["installed"] is False and s["problem"] and s["problem"][0] == "ATU_NO_GIS_SCHEMA", s.get("problem"))
+        check("bundled script has a revision", central_admin.bundled_revision() == "3", central_admin.bundled_revision())
         central.set_connection_name("atu_admin")
         from archaeotrench_utilities.dialog_central_admin import CentralAdminDialog
         dlg = CentralAdminDialog(None)
-        check("dialog on a bare server: says not installed, register disabled",
-              "not installed" in dlg._text.text() and dlg._btn_install.isEnabled()
+        check("dialog without schema gis: explains it, install and register disabled",
+              "does not exist" in dlg._text.text() and not dlg._btn_install.isEnabled()
               and not dlg._btn_register.isEnabled(), dlg._text.text())
+        res, e = err_of(central_admin.install, "atu_admin", "2026-12-20")
+        check("even a superuser: no schema gis → ATU_NO_GIS_SCHEMA, the plugin does not create it",
+              e and e.code == "ATU_NO_GIS_SCHEMA", e)
+        check("…nothing created", psql("select count(*) from pg_namespace where nspname='gis'", "site_db")[1] == "0")
+        res, e = err_of(central_admin.install, "atu_nopostgis", "2026-12-20")
+        check("PostGIS missing → ATU_NO_POSTGIS (extension not created)",
+              e and e.code == "ATU_NO_POSTGIS" and "PostGIS" in str(e), e)
+        check("…no extension created", psql("select count(*) from pg_extension where extname='postgis'", "site_db3")[1] == "0")
 
-        # --- an unprivileged role cannot install; nothing is created ----------------------
+        # the administrator provides the schema, the limited role may only look into it
+        psql("CREATE SCHEMA gis; GRANT USAGE ON SCHEMA gis TO limited;", "site_db")
         res, e = err_of(central_admin.install, "atu_limited", "2026-12-20")
-        check("role without privileges: clear message, ATU_PERMISSION",
-              e and e.code == "ATU_PERMISSION" and "limited" in str(e) and "Ask the server administrator" in str(e), e)
-        check("…and nothing was created", psql("select count(*) from pg_namespace where nspname='gis'", "site_db")[1] == "0")
+        check("role without CREATE on gis → ATU_NO_CREATE with the exact GRANT",
+              e and e.code == "ATU_NO_CREATE" and "GRANT USAGE, CREATE ON SCHEMA gis TO limited;" in str(e), e)
+        check("…nothing created in gis", psql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace "
+                                                "where nspname='gis'", "site_db")[1] == "0")
+
+        # --- a role provisioned like bdus-ops (USAGE+CREATE on gis, nothing else) installs -----------------
+        res, e = err_of(central_admin.install, "atu_owner", "2026-12-20")
+        check("role with USAGE+CREATE on gis installs", res and res["state"]["installed"]
+              and res["state"]["script_revision"] == "3", e)
+        res, e = err_of(central_admin.register_trench, "atu_owner", "T1", "caj")
+        check("…and registers trenches", res is not None, e)
+        check("…it still cannot create schemas",
+              psql("select has_database_privilege('limited','site_db2','CREATE')", "site_db2")[1] == "f")
+        check("…and the probe left nothing behind",
+              psql("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where nspname='gis' "
+                   "and relname='_atu_probe'", "site_db2")[1] == "0")
+        check("…objects exist only in gis (no new schemas)",
+              psql("select string_agg(nspname, ',' order by nspname) from pg_namespace where nspname not like 'pg_%' "
+                   "and nspname <> 'information_schema'", "site_db2")[1] == "gis,public", 
+              psql("select string_agg(nspname, ',' order by nspname) from pg_namespace", "site_db2")[1])
 
         # --- the administrator installs ----------------------------------------------------
         res, e = err_of(central_admin.install, "atu_admin", "2026-12-20", "abc1234")
@@ -99,7 +156,7 @@ def main():
         st_ = res["state"] if res else {}
         check("meta: schema_version, template_commit and script_revision written",
               st_.get("schema_version") == "2026-12-20" and st_.get("template_commit") == "abc1234"
-              and st_.get("script_revision") == "1" and not central_admin.needs_update(st_), st_)
+              and st_.get("script_revision") == "3" and not central_admin.needs_update(st_), st_)
         rc, out, _ = psql("select string_agg(proname, ',' order by proname) from pg_proc p join pg_namespace n "
                           "on n.oid=p.pronamespace where nspname='gis' and proname in "
                           "('publish_trench','download_trench','take_trench','release_trench','trench_status')", "site_db")

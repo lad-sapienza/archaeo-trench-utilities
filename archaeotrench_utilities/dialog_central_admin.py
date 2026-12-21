@@ -55,9 +55,11 @@ class CentralAdminDialog(QDialog):
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
-        intro = QLabel("For the person who administers the server. Installing creates the schema "
-                       "<b>gis</b> (tables and functions) in the database of the chosen connection; "
-                       "nothing is dropped and other schemas, e.g. BraDypUS, are not touched.")
+        intro = QLabel("For the person who administers the server. The plugin works only "
+                       "inside the schema <b>gis</b> of the chosen connection: it creates tables and "
+                       "functions there, and nothing else. It does not create schemas, extensions or "
+                       "roles, never drops anything and does not touch other schemas (e.g. BraDypUS). "
+                       "PostGIS and the schema must be provided by the server set-up.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self._bar = ConnectionBar(self._iface, self)
@@ -101,7 +103,7 @@ class CentralAdminDialog(QDialog):
         conn = bool(self._bar.connection())
         installed = bool(self._state and self._state["installed"])
         self._btn_refresh.setEnabled(conn)
-        self._btn_install.setEnabled(conn)
+        self._btn_install.setEnabled(conn and bool(self._state) and not self._state.get("problem"))
         self._btn_register.setEnabled(conn and installed)
 
     def _refresh(self):
@@ -120,6 +122,11 @@ class CentralAdminDialog(QDialog):
             return
         self._state = st
         tmpl = central_admin.template_version()
+        if st.get("problem"):
+            self._text.setText("Connected as <b>%s</b>.<br><span style='color:#b00020'>%s</span>" % (
+                st["user"], str(st["problem"][1]).replace("\n", "<br>")))
+            self._enable()
+            return
         if not st["installed"]:
             msg = ("Connected as <b>%s</b>. The central repository is <b>not installed</b> on this "
                    "server yet." % st["user"])
@@ -155,8 +162,8 @@ class CentralAdminDialog(QDialog):
         commit = git_manager.get_head_hash()
         what = "Install the central repository" if not st["installed"] else "Update the central repository"
         lines = ["%s on %s as %s." % (what, central.connection_identity(conn), st["user"]), "",
-                 "It creates what is missing in the schema 'gis' and replaces its functions; "
-                 "nothing is dropped, other schemas are not touched.",
+                 "Only inside the schema 'gis': it creates what is missing and replaces its functions; "
+                 "no schema, extension or role is created, nothing is dropped, other schemas are not touched.",
                  "", "It will record template version %s%s." % (version, " (commit %s)" % commit if commit else "")]
         if st["installed"] and st["schema_version"] not in (None, version):
             lines += ["", "The recorded version changes from %s to %s: trenches published with the "

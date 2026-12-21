@@ -67,7 +67,7 @@ def main():
                 break
             time.sleep(1)
         time.sleep(2)
-        rc, _, e = psql(open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
+        rc, _, e = psql("CREATE EXTENSION IF NOT EXISTS postgis; CREATE SCHEMA IF NOT EXISTS gis;\n" + open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
         check("central schema installed", rc == 0, e)
         rc, _, e = psql(
             "INSERT INTO gis.meta VALUES ('schema_version','%s'),('template_commit','abc1234');"

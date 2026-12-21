@@ -199,10 +199,17 @@ class SettingsDialog(QDialog):
         lines = ["<span style='color:green'>Connected</span> to %s as <b>%s</b>." % (
             info["identity"], info["user"])]
         if not info["schema_installed"]:
-            lines.append("<span style='color:#b00020'>The central repository (schema <b>gis</b>) is "
-                         "<b>not installed</b> on this server.</span> The connection works; ask the "
-                         "server administrator to install it (<i>Set up repository…</i> in this section, or "
-                         "README → Central repository → Server setup).")
+            from . import central_admin
+            try:
+                problem = central_admin.problem_message(central_admin.preflight(name))
+            except central.CentralError:
+                problem = None
+            if problem:
+                lines.append("<span style='color:#b00020'>%s</span>" % problem[1].replace("\n", "<br>"))
+            else:
+                lines.append("<span style='color:#b00020'>The central repository is <b>not installed</b> "
+                             "in the schema <b>gis</b> yet.</span> PostGIS, the schema and your rights are "
+                             "fine: use <i>Set up repository…</i> to install it.")
             self._conn_info.setText("<br>".join(lines))
             return
         v, local = info["schema_version"], info["local_version"]

@@ -57,6 +57,7 @@ Reproduced headless with plain QGIS calls (no plugin code), so it is not specifi
 
 - The plugin only ever edits local GeoPackages; PostGIS (`gis`) is the sync point. The server function `gis.publish_trench` is the single write path; `download_trench`, `trench_status` are read only. Details, error codes and limits: README → *Central repository*.
 - `gis.meta.schema_version` must equal the template's `template_version` (currently 2026-12-20): bump both together whenever the template schema changes.
+- **Scope on the server is fixed: only objects inside the schema `gis`.** The plugin never creates schemas, extensions or roles, never grants/revokes, never touches other schemas (BraDypUS). The server set-up (bdus-ops `bdus app gis … --write`) provides PostGIS, the schema and a role with `USAGE, CREATE` on it; `central_admin.check_ready` verifies this and refuses otherwise. `central_admin.scope_violations` checks any script before it is sent — keep `gis_schema.sql` compliant (qualify every object with `gis.`, no `CREATE SCHEMA/EXTENSION`, no `GRANT`).
 - The schema script is bundled in the package and installed by the plugin (`central_admin.py`): keep it idempotent (create if missing / create or replace, never drop) and bump its `script_revision` header **and** the final `gis.meta` upsert whenever you change it.
 - Parse QGIS' `executeSql` errors only after the last `ERROR:` (QGIS echoes the whole SQL before it).
 - The lock (`gis.trench_locks`) is **informative only** — never make it block publish/download; the revision check is the protection.

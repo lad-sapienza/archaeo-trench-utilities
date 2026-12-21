@@ -113,7 +113,7 @@ def main():
                 break
             time.sleep(1)
         time.sleep(2)
-        rc, _, err = psql(open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
+        rc, _, err = psql("CREATE EXTENSION IF NOT EXISTS postgis; CREATE SCHEMA IF NOT EXISTS gis;\n" + open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
         check("central schema installed (incl. download_trench)", rc == 0, err)
         psql("INSERT INTO gis.meta VALUES ('schema_version','%s');"
              "INSERT INTO gis.trenches(trench) VALUES ('T1'),('T2');" % VERSION)

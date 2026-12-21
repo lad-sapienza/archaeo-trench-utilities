@@ -396,14 +396,24 @@ URL fields auto-save on focus-out — no explicit "Save" button needed.
 
 ### Server setup
 
-The server must be PostgreSQL with **PostGIS** (the one that already hosts BraDypUS is fine). The administrator sets the repository up **from the plugin**: *Settings → Central repository → Set up repository…* (or *Central repository → Set up repository…*). The dialog shows the state of the server (installed? schema version, script revision, registered trenches) and offers:
+**Scope of action.** The plugin works only inside one fixed schema, **`gis`**, of the database behind the chosen connection. It creates tables and functions there and nothing else: it never creates schemas, extensions or roles, never grants or revokes privileges, never drops anything and never reads or writes other schemas (BraDypUS tables included). This is fixed in the code, not just a convention: before sending the bundled script the plugin checks that it only touches `gis.*` (`central_admin.scope_violations`) and refuses otherwise (`ATU_OUT_OF_SCOPE`); a test runs the same check on the shipped file.
 
-- **Install / update schema…** — after a confirmation that says what will happen, runs the bundled script [`archaeotrench_utilities/sql/gis_schema.sql`](archaeotrench_utilities/sql/gis_schema.sql) through the saved connection in a single call (one implicit transaction: it completes or changes nothing), then records in `gis.meta` the template version the schema follows (`schema_version`) and the template commit. The script only *creates what is missing* and *replaces functions*: it never drops anything and never touches other schemas (the BraDypUS tables stay as they are). It can be run again; the script carries a `script_revision` and the dialog tells when the server has an older one. The role needs the `CREATE` privilege on the database (`CREATE EXTENSION postgis` is skipped when PostGIS is already installed); otherwise the plugin says so instead of showing the SQL error.
+**What the server must provide** (the plugin checks it and stops with a precise message if not):
+
+1. the **PostGIS** extension installed in the database (`ATU_NO_POSTGIS` otherwise);
+2. the schema **`gis`** (`ATU_NO_GIS_SCHEMA` otherwise);
+3. a role with **`USAGE, CREATE` on `gis`** (`ATU_NO_CREATE` otherwise; the message contains the exact `GRANT`). The check also creates and drops a probe table and function in `gis`.
+
+With bdus-ops this is exactly what `bdus app gis <instance> <app> --write` provisions: PostGIS, schema `gis` and the read-write role `<app>_gis` (the one QGIS uses). No change to bdus-ops is needed. Note that bdus-ops grants its Martin role `SELECT` on `gis` by default, so spatial tables created by the plugin become visible to that app's tile server like any other `gis` table.
+
+**Installing.** *Settings → Central repository → Set up repository…* (or *Central repository → Set up repository…*) shows the state of the server (PostGIS, schema, rights, schema version, script revision, registered trenches) and offers:
+
+- **Install / update schema…** — after a confirmation, runs the bundled script [`archaeotrench_utilities/sql/gis_schema.sql`](archaeotrench_utilities/sql/gis_schema.sql) in a single call (one implicit transaction: it completes or changes nothing), then records in `gis.meta` the template version the schema follows (`schema_version`) and the template commit. The script only *creates what is missing* and *replaces functions*; it can be run again, carries a `script_revision` and the dialog tells when the server has an older one. If objects were created by another role, only that role (or an owner transfer) can update them: the plugin says so (`ATU_PERMISSION`).
 - **Register trench…** — code, site, numbering pattern (a POSIX regular expression, tested on the server before saving) and a description; registering an existing code updates it (double-click a row to edit).
 
 Changing the template's schema (new `template_version`) is deliberate: run *Install / update* again so that `schema_version` follows, then bring the trenches up to date with *Sync from template*.
 
-The same can be done by hand, which is what the tests do:
+The same can be done by hand (the tests do this), after the server has provided PostGIS and the schema:
 
 ```bash
 psql -d <database> -f archaeotrench_utilities/sql/gis_schema.sql
@@ -496,7 +506,9 @@ Layers must not be in edit mode; after the write the dialog reloads them.
 | `ATU_UNKNOWN_TRENCH` | all | trench not registered |
 | `ATU_NOT_PUBLISHED` | download | nothing published yet |
 | `ATU_NO_SCHEMA` | all | the schema `gis` (or one of its functions) is missing or out of date on the server → *Set up repository…* |
-| `ATU_PERMISSION` | all | the PostgreSQL role is not allowed to do this (for the installer: needs `CREATE` on the database) |
+| `ATU_PERMISSION` | all | the PostgreSQL role is not allowed to do this (typically changing objects created by another role) |
+| `ATU_NO_POSTGIS` / `ATU_NO_GIS_SCHEMA` / `ATU_NO_CREATE` | installer | PostGIS or the schema `gis` is missing, or the role lacks `USAGE, CREATE` on it: the server set-up must provide it (message has the GRANT) |
+| `ATU_OUT_OF_SCOPE` | installer | the script to send touches something outside schema `gis`: refused, nothing sent |
 | `ATU_REVISION_CONFLICT` | publish | who published, when, which revision |
 | `ATU_INVALID_GEOMETRY` | publish (trigger) | table, context, GEOS reason |
 | `ATU_CONTEXT_PATTERN` | publish | context, table, expected pattern |
@@ -691,7 +703,7 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `central_apply.py` | Central repository: diff-by-uuid write of a downloaded trench into the GeoPackage (one transaction, working R-tree functions) |
 | `central_migrate.py` | Central repository: prepare an existing GeoPackage (uuid/trench columns, backup, restore on failure) |
 | `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` / `dialog_central_status.py` | Prepare, Publish, Download and Status-and-lock dialogs |
-| `central_admin.py` / `dialog_central_admin.py` | Central repository: install/update the schema from the bundled script, register trenches (administrator) |
+| `central_admin.py` / `dialog_central_admin.py` | Central repository: fixed scope (`gis` only, checked before sending), precondition checks, install/update from the bundled script, register trenches |
 | `sql/gis_schema.sql` | The central PostGIS schema and functions, bundled in the plugin zip |
 | `central_widgets.py` | Read-only "which server" bar shared by the central dialogs (link to Settings) |
 | `icons.py` | Theme-aware Tabler icon loading (palette-based SVG recolouring) |
@@ -710,7 +722,7 @@ Run them with the Python that QGIS uses (in the QGIS Python console: `import sys
 | `tests/test_central_publish.py <gpkg> <workdir>` | Docker | publish, conflict, forced publish, schema/trench errors, scrubbed passwords, transport timings |
 | `tests/test_central_download.py <gpkg> <workdir>` | Docker | dirty guard, backup, diff write, R-tree consistency, rollback, fingerprints |
 | `tests/test_central_lock.py <gpkg> <workdir>` | Docker | site, numbering pattern (local and server), soft lock with two roles |
-| `tests/test_central_install.py <workdir>` | Docker | installer on a bare server: unprivileged role refused, BraDypUS-like table untouched, idempotent, update path, trench registration (needs no GeoPackage) |
+| `tests/test_central_install.py <workdir>` | Docker | scope check, no PostGIS / no schema / no CREATE refused (nothing created, even for a superuser), bdus-ops-like role installs, BraDypUS-like table untouched, idempotent, update path, trench registration (needs no GeoPackage) |
 | `tests/proto_central.py <gpkg>` | Docker (QGIS-free) | server-side checks and scaling timings |
 | `tests/test_context_browser.py . <workdir>` | — | the Context browser (**currently stops at a pre-existing Qt6 error** in `setCheckState` with an integer) |
 
