@@ -13,9 +13,11 @@ archaeotrench_utilities/      the plugin package (copied/symlinked into the QGIS
   context.py                               shared helpers (trench GeoPackage lookup, project type)
   context_browser.py dock_context_browser.py   Context browser (context sets as groups)
   quota.py dialog_quota.py                 Auto-elevation from a DEM
+  central*.py dialog_central_*.py          Central PostGIS repository: prepare / publish / download / status + soft lock
   sb_*.py dialog_sb_*.py                   Section Builder (independent of the template system)
   icons/ styles/                           Tabler SVG icons (recoloured at runtime), bundled QMLs
-tests/test_context_browser.py headless test of the Context browser
+tests/                        headless tests (Context browser; central_* tests, three of them need Docker — see README)
+sql/gis_schema.sql            central PostGIS schema and functions (prototype)
 release.sh                    bump version, tag, push → GitHub Actions builds the release zip
 ```
 
@@ -50,6 +52,15 @@ GeoPackage layers that come back from a saved project (when the project has more
 - Replacing layers inside a `readProject` handler corrupted memory (QGIS aborted at the next project save): defer such work with `QTimer.singleShot(0, …)`.
 
 Reproduced headless with plain QGIS calls (no plugin code), so it is not specific to the plugin; check whether newer QGIS releases still need it before removing the workaround.
+
+## Central repository — notes
+
+- The plugin only ever edits local GeoPackages; PostGIS (`gis`) is the sync point. The server function `gis.publish_trench` is the single write path; `download_trench`, `trench_status` are read only. Details, error codes and limits: README → *Central repository*.
+- `gis.meta.schema_version` must equal the template's `template_version` (currently 2026-12-20): bump both together whenever the template schema changes.
+- The lock (`gis.trench_locks`) is **informative only** — never make it block publish/download; the revision check is the protection.
+- Geometries travel as hex WKB under key `geom`; the fingerprint rounds coordinates to 3 decimals for the hash only (`central_payload.py`).
+- GeoPackage R-tree triggers need real `ST_*` functions when geometries are written with plain `sqlite3` (`central_apply.connect`); non-geometry updates may use no-op stubs.
+- Docker tests (`test_central_publish/download/lock`) must set a private `QgsApplication` organisation/application name: QGIS settings do **not** follow `HOME` on macOS and test connections would leak into the real profile.
 
 ## Tests
 

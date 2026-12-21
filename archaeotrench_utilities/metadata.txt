@@ -1,6 +1,6 @@
 [general]
 name=ArchaeoTrench Utilities
-description=QGIS plugin for managing archaeological excavation projects. Deploys standardised trench projects from a shared text-based template (schema.sql + QML styles), syncs schema and styles between template and deployed projects, adds excavation context groups, auto-populates elevation from a DEM, and publishes template changes to a shared GitHub repository.
+description=QGIS plugin for managing archaeological excavation projects. Deploys standardised trench projects from a shared text-based template (schema.sql + QML styles), syncs schema and styles between template and deployed projects, browses contexts as sets on the map, auto-populates elevation from a DEM, publishes template changes to a shared GitHub repository, and synchronises trenches with a central PostGIS repository (publish, download, status and soft lock).
 version=1.3.0
 qgisMinimumVersion=3.16
 qgisMaximumVersion=4.99
