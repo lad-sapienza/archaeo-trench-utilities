@@ -48,6 +48,16 @@ else:
     BTN_NO     = QDialogButtonBox.No      # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
+# QDialogButtonBox.ButtonRole (custom buttons)
+# ---------------------------------------------------------------------------
+if _QT6:
+    BTN_ROLE_ACTION = QDialogButtonBox.ButtonRole.ActionRole
+    BTN_ROLE_ACCEPT = QDialogButtonBox.ButtonRole.AcceptRole
+else:
+    BTN_ROLE_ACTION = QDialogButtonBox.ActionRole   # type: ignore[attr-defined]
+    BTN_ROLE_ACCEPT = QDialogButtonBox.AcceptRole   # type: ignore[attr-defined]
+
+# ---------------------------------------------------------------------------
 # QMessageBox.StandardButton — distinct enum from QDialogButtonBox in Qt6
 # ---------------------------------------------------------------------------
 if _QT6:
@@ -98,6 +108,16 @@ else:
     UNCHECKED = Qt.Unchecked  # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
+# Qt.ItemDataRole / Qt.DockWidgetArea
+# ---------------------------------------------------------------------------
+if _QT6:
+    USER_ROLE       = Qt.ItemDataRole.UserRole
+    RIGHT_DOCK_AREA = Qt.DockWidgetArea.RightDockWidgetArea
+else:
+    USER_ROLE       = Qt.UserRole              # type: ignore[attr-defined]
+    RIGHT_DOCK_AREA = Qt.RightDockWidgetArea   # type: ignore[attr-defined]
+
+# ---------------------------------------------------------------------------
 # Qt.GlobalColor
 # ---------------------------------------------------------------------------
 if _QT6:
@@ -117,9 +137,11 @@ else:
 # QToolButton.ToolButtonPopupMode
 # ---------------------------------------------------------------------------
 if _QT6:
-    TOOLBTN_MENU_POPUP = QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    TOOLBTN_MENU_POPUP    = QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    TOOLBTN_INSTANT_POPUP = QToolButton.ToolButtonPopupMode.InstantPopup
 else:
-    TOOLBTN_MENU_POPUP = QToolButton.MenuButtonPopup  # type: ignore[attr-defined]
+    TOOLBTN_MENU_POPUP    = QToolButton.MenuButtonPopup   # type: ignore[attr-defined]
+    TOOLBTN_INSTANT_POPUP = QToolButton.InstantPopup      # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
 # QDialog.exec — renamed from exec_() in PyQt6

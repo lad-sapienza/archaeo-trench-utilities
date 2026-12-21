@@ -94,6 +94,9 @@ class SettingsDialog(QDialog):
         tmpl_box.setLayout(tmpl_form)
         layout.addWidget(tmpl_box)
 
+        # ---- Central repository --------------------------------------
+        layout.addWidget(self._build_central_box())
+
         # ---- Diagnostics (collapsible, closed by default) ------------
         layout.addWidget(self._build_diagnostics_section())
 
@@ -102,6 +105,125 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    # ------------------------------------------------------------------
+    # Central repository section
+    # ------------------------------------------------------------------
+
+    _NO_CONNECTION = "(none)"
+
+    def _build_central_box(self) -> QGroupBox:
+        """The PostgreSQL connection used by every Central repository action."""
+        box = QGroupBox("Central repository (PostGIS)")
+        lay = QVBoxLayout(box)
+        form = QFormLayout()
+        row = QHBoxLayout()
+        self._conn_combo = QComboBox()
+        self._conn_combo.activated.connect(self._on_connection_chosen)   # auto-save, like the URLs
+        row.addWidget(self._conn_combo, 1)
+        btn_test = QPushButton("Test")
+        btn_test.clicked.connect(self._on_test_connection)
+        row.addWidget(btn_test)
+        btn_setup = QPushButton("Set up repository…")
+        btn_setup.setToolTip("For the server administrator: install or update the central schema, register trenches")
+        btn_setup.clicked.connect(self._on_setup)
+        row.addWidget(btn_setup)
+        btn_new = QPushButton("New connection…")
+        btn_new.setToolTip("Open QGIS' PostgreSQL connection manager")
+        btn_new.clicked.connect(self._on_new_connection)
+        row.addWidget(btn_new)
+        form.addRow("PostgreSQL connection:", row)
+        lay.addLayout(form)
+        self._conn_info = QLabel("")
+        self._conn_info.setWordWrap(True)
+        self._conn_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+            if hasattr(Qt, "TextInteractionFlag") else Qt.TextSelectableByMouse)
+        lay.addWidget(self._conn_info)
+        hint = QLabel("Connections are saved in QGIS (Data Source Manager → PostgreSQL); "
+                      "credentials stay there and are never read by the plugin. "
+                      "Publish, Download and Status use the connection chosen here.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: grey;")
+        lay.addWidget(hint)
+        self._fill_connections()
+        return box
+
+    def _fill_connections(self):
+        from . import central
+        names = central.list_connections()
+        saved = central.get_connection_name()
+        self._conn_combo.clear()
+        self._conn_combo.addItem(self._NO_CONNECTION)
+        self._conn_combo.addItems(names)
+        if saved in names:
+            self._conn_combo.setCurrentText(saved)
+        elif saved:
+            self._conn_info.setText("The saved connection '%s' no longer exists in QGIS." % saved)
+
+    def _on_connection_chosen(self, _index=None):
+        from . import central
+        name = self._conn_combo.currentText()
+        central.set_connection_name("" if name == self._NO_CONNECTION else name)
+        self._conn_info.setText("")
+
+    def _on_setup(self):
+        self._on_connection_chosen()
+        from .compat import exec_dialog
+        from .dialog_central_admin import CentralAdminDialog
+        exec_dialog(CentralAdminDialog(self._iface, self))
+
+    def _on_new_connection(self):
+        try:
+            dsm = self._iface.dataSourceManager()
+            dsm.openDialog("postgres")
+        except Exception:
+            QMessageBox.information(
+                self, "New connection",
+                "Open Layer → Data Source Manager → PostgreSQL and create the connection there, "
+                "then come back and press Test.")
+            return
+        self._fill_connections()
+
+    def _on_test_connection(self):
+        from . import central
+        name = self._conn_combo.currentText()
+        if name == self._NO_CONNECTION:
+            self._conn_info.setText("Choose a connection first.")
+            return
+        self._on_connection_chosen()
+        try:
+            info = central.test_connection(name, getattr(self, "_gpkg_path", None))
+        except central.CentralError as e:
+            self._conn_info.setText("<span style='color:#b00020'>Not connected: %s</span>" % e)
+            return
+        lines = ["<span style='color:green'>Connected</span> to %s as <b>%s</b>." % (
+            info["identity"], info["user"])]
+        if not info["schema_installed"]:
+            from . import central_admin
+            try:
+                problem = central_admin.problem_message(central_admin.preflight(name))
+            except central.CentralError:
+                problem = None
+            if problem:
+                lines.append("<span style='color:#b00020'>%s</span>" % problem[1].replace("\n", "<br>"))
+            else:
+                lines.append("<span style='color:#b00020'>The central repository is <b>not installed</b> "
+                             "in the schema <b>gis</b> yet.</span> PostGIS, the schema and your rights are "
+                             "fine: use <i>Set up repository…</i> to install it.")
+            self._conn_info.setText("<br>".join(lines))
+            return
+        v, local = info["schema_version"], info["local_version"]
+        lines.append("Central schema version: %s%s" % (v or "not set", (
+            "" if local is None else " — this GeoPackage: %s%s" % (
+                local, "" if local == v else " (differ: run Sync from template)"))))
+        if info["template_commit"]:
+            from . import git_manager
+            lines.append("Central template commit: %s (yours: %s)" % (
+                info["template_commit"], git_manager.get_head_hash() or "unknown"))
+        if info["trench"]:
+            lines.append("Trench %s: %s" % (info["trench"], "registered" if info["trench_registered"]
+                                           else "<b>not registered</b> on the server"))
+        self._conn_info.setText("<br>".join(lines))
 
     # ------------------------------------------------------------------
     # Diagnostics section

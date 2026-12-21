@@ -10,6 +10,7 @@ from pathlib import Path
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
+    QgsExpressionContextUtils,
     QgsLayerTreeGroup,
     QgsProject,
     QgsVectorLayer,
@@ -69,6 +70,8 @@ def build_project(
     project = QgsProject()
     project.setCrs(QgsCoordinateReferenceSystem(_PROJECT_CRS))
     project.setTitle(trench_name)
+    # Default value of the `trench` field in the template styles (@at_trench).
+    QgsExpressionContextUtils.setProjectVariable(project, "at_trench", trench_name)
 
     # Set the file name BEFORE adding layers so that relative path resolution
     # works correctly when writing.

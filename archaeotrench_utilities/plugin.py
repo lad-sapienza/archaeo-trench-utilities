@@ -21,7 +21,12 @@ class ArchaeoTrenchPlugin:
         self._menu: QMenu | None = None
         self._toolbar = None
         self._sb_menu: QMenu | None = None
+        self._central_menu: QMenu | None = None
+        self._central_btn = None
         self._quota_manager = None
+        self._cb_dock = None
+        self._cb_action: QAction | None = None
+        self._cb_watcher = None
 
     # ------------------------------------------------------------------
     # QGIS plugin lifecycle
@@ -30,6 +35,9 @@ class ArchaeoTrenchPlugin:
     def initGui(self):
         from .quota import QuotaManager
         self._quota_manager = QuotaManager(self._iface)
+        from .dock_context_browser import ContextSetWatcher
+        self._cb_watcher = ContextSetWatcher(self._iface)
+        self._cb_watcher.openRequested.connect(self._open_context_browser_on)
 
         plugins_menu = self._iface.pluginMenu()
         self._menu = QMenu("ArchaeoTrench Utilities", self._iface.mainWindow())
@@ -53,12 +61,13 @@ class ArchaeoTrenchPlugin:
         ))
         self._menu.addSeparator()
         self._toolbar.addSeparator()
-        self._template_actions.append(self._add_action(
-            "Add context…",
-            "Add a layer group for a new excavation context to the current project",
-            self.run_add_context,
-            "library-plus",
-        ))
+        self._cb_action = self._add_action(
+            "Context browser",
+            "Show or hide the panel that filters contexts, elevations and detail by ticking contexts",
+            self.toggle_context_browser,
+            "stack-2",
+        )
+        self._cb_action.setCheckable(True)
         self._add_action(
             "Auto-elevation…",
             "Activate automatic DEM-based elevation population for the elevations layer",
@@ -87,6 +96,51 @@ class ArchaeoTrenchPlugin:
             self.run_publish,
             "brand-git",
         )
+
+        # Central repository (PostGIS synchronisation point)
+        self._central_menu = QMenu("Central repository", self._iface.mainWindow())
+        self._central_menu.setIcon(themed_icon("cloud-upload"))
+        self._menu.addMenu(self._central_menu)
+        def central_action(icon, text, tip, callback):
+            act = QAction(themed_icon(icon), text, self._iface.mainWindow())
+            act.setToolTip("Central repository — " + tip)
+            act.triggered.connect(callback)
+            self._central_menu.addAction(act)
+            self._actions.append(act)
+            return act
+
+        act_prepare = central_action(
+            "cloud-upload", "Prepare trench…",
+            "add uuid/trench columns and fill them in an existing trench GeoPackage",
+            self.run_central_prepare)
+        act_status = central_action(
+            "lock", "Status and lock…",
+            "central revision, who holds the trench, local changes; take or release the soft lock",
+            self.run_central_status)
+        act_download = central_action(
+            "cloud-download", "Download trench…",
+            "replace this trench's features with the central PostGIS copy (backup first)",
+            self.run_central_download)
+        act_publish = central_action(
+            "cloud-upload", "Publish trench…",
+            "check and send this trench's GeoPackage to the central PostGIS repository",
+            self.run_central_publish)
+        act_setup = central_action(
+            "settings", "Set up repository…",
+            "install or update the central schema on the server and register trenches (administrator)",
+            self.run_central_admin)
+
+        self._toolbar.addSeparator()
+        # Split button: click → Status and lock (read only); arrow → all central actions
+        central_btn = QToolButton()
+        central_btn.setPopupMode(TOOLBTN_MENU_POPUP)
+        central_btn.setDefaultAction(act_status)
+        central_drop = QMenu(central_btn)
+        for act in (act_status, act_download, act_publish, act_prepare, act_setup):
+            central_drop.addAction(act)
+        central_btn.setMenu(central_drop)
+        self._toolbar.addWidget(central_btn)
+        self._central_btn = central_btn
 
         # Section Builder submenu — independent of the ATU template system
         self._menu.addSeparator()
@@ -148,6 +202,16 @@ class ArchaeoTrenchPlugin:
                 self._quota_manager.deactivate()
             except Exception:
                 pass
+        if self._cb_dock is not None:
+            self._cb_dock.disconnect_watcher()
+            self._iface.removeDockWidget(self._cb_dock)
+            self._cb_dock.deleteLater()
+            self._cb_dock = None
+        if self._cb_watcher is not None:
+            self._cb_watcher.disconnect_all()
+            self._cb_watcher.deleteLater()
+            self._cb_watcher = None
+        self._cb_action = None
         if self._toolbar:
             self._iface.mainWindow().removeToolBar(self._toolbar)
             self._toolbar.deleteLater()
@@ -156,6 +220,8 @@ class ArchaeoTrenchPlugin:
             self._iface.pluginMenu().removeAction(self._menu.menuAction())
             self._menu = None
         self._sb_menu = None
+        self._central_menu = None
+        self._central_btn = None
         self._actions.clear()
         self._template_actions.clear()
 
@@ -181,9 +247,25 @@ class ArchaeoTrenchPlugin:
         from .dialog_sync import SyncDialog
         exec_dialog(SyncDialog(self._iface.mainWindow()))
 
-    def run_add_context(self):
-        from .dialog_context import AddContextDialog
-        exec_dialog(AddContextDialog(self._iface.mainWindow()))
+    def toggle_context_browser(self, checked: bool = True):
+        from .compat import RIGHT_DOCK_AREA
+        if self._cb_dock is None:
+            from .dock_context_browser import ContextBrowserDock
+            self._cb_dock = ContextBrowserDock(self._iface, self._cb_watcher, self._iface.mainWindow())
+            self._iface.addDockWidget(RIGHT_DOCK_AREA, self._cb_dock)
+            self._cb_dock.visibilityChanged.connect(self._on_cb_visibility)
+        self._cb_dock.setUserVisible(bool(checked))
+        if checked:
+            self._cb_dock.reload()
+
+    def _open_context_browser_on(self, set_name: str):
+        """A set group indicator was clicked: show the dock on that set."""
+        self.toggle_context_browser(True)
+        self._cb_dock.activate(set_name)
+
+    def _on_cb_visibility(self, visible: bool):
+        if self._cb_action is not None and self._cb_dock is not None:
+            self._cb_action.setChecked(self._cb_dock.isUserVisible())
 
     def run_settings(self):
         from .dialog_settings import SettingsDialog
@@ -201,6 +283,26 @@ class ArchaeoTrenchPlugin:
         from .dialog_publish import PublishDialog
         exec_dialog(PublishDialog(self._iface.mainWindow()))
         self._update_actions_state()   # re-enable actions if setup just completed
+
+    def run_central_prepare(self):
+        from .dialog_central_prepare import CentralPrepareDialog
+        exec_dialog(CentralPrepareDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_publish(self):
+        from .dialog_central_publish import CentralPublishDialog
+        exec_dialog(CentralPublishDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_admin(self):
+        from .dialog_central_admin import CentralAdminDialog
+        exec_dialog(CentralAdminDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_status(self):
+        from .dialog_central_status import CentralStatusDialog
+        exec_dialog(CentralStatusDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_download(self):
+        from .dialog_central_download import CentralDownloadDialog
+        exec_dialog(CentralDownloadDialog(self._iface, self._iface.mainWindow()))
 
     # ------------------------------------------------------------------
     # Section Builder runners

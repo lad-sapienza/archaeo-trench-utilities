@@ -320,6 +320,12 @@ def get_last_commit_info() -> str | None:
     return out.strip() if ok and out.strip() else None
 
 
+def get_head_hash() -> str | None:
+    """Short hash of the template's current commit, or None (not a git clone)."""
+    ok, out, _ = _run("rev-parse", "--short", "HEAD", cwd=USER_DIR)
+    return out.strip() if ok and out.strip() else None
+
+
 # ---------------------------------------------------------------------------
 # PR URL construction
 # ---------------------------------------------------------------------------
