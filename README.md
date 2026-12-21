@@ -64,7 +64,7 @@ Da qui apri sempre il file `.qgz` della cartella.
 
 - Accendi la modifica sul livello (la matita), disegna, **compila `context`** (il numero del contesto), salva.
 - **Non scrivere in `uuid` e `trench`**: li mette il programma.
-- **Regola dei numeri.** I numeri di contesto sono unici in tutto il progetto: una US esiste una volta sola. Per i siti diversi da Çuka e Ajtoit si usa un prefisso (per esempio `BAS-100` per la Basilica). Se il server ha una regola per la tua trincea, il programma ti avvisa quando un numero non la rispetta (vedi "Pubblicare").
+- **Regola dei numeri.** I numeri di contesto sono unici in tutto il progetto: una US esiste una volta sola (per ora il server controlla il formato del numero, non i doppioni tra trincee: tocca a chi numera). Per i siti diversi da Çuka e Ajtoit si usa un prefisso (per esempio `BAS-100` per la Basilica). Se il server ha una regola per la tua trincea, il programma ti avvisa quando un numero non la rispetta (vedi "Pubblicare").
 - **Disegna poligoni validi.** Un poligono che si incrocia da solo (a "farfalla") non può essere pubblicato: il controllo lo trova e ti dice quale contesto è.
 - **Una figura = un pezzo solo.** I poligoni "multi-parte" (più pezzi staccati in un solo elemento) vanno divisi in elementi separati.
 
@@ -102,7 +102,7 @@ Non si perde nessun dato: i campi nuovi si aggiungono, quelli tuoi restano.
 
 ### 5. Lavorare con l'archivio centrale
 
-Questa è la parte nuova. Il menu è **Central repository**. Serve una connessione al database del laboratorio, che si crea una volta in QGIS (*Layer → Data Source Manager → PostgreSQL*): te la configura chi gestisce il server.
+Questa è la parte nuova. Il menu è **Central repository**. Serve una connessione al database del laboratorio, che si crea una volta in QGIS (*Layer → Data Source Manager → PostgreSQL*, oppure dal pulsante **New connection…** dei Settings): te la configura chi gestisce il server. Poi la scegli **una sola volta** in **Settings → Central repository** e premi **Test**: se vedi *Connected* e la trincea risulta *registered*, sei pronto. Tutti i comandi dell'archivio centrale usano quella connessione e non te la richiedono più; se per sbaglio punti a un altro server, il programma ti avvisa prima di inviare o scaricare.
 
 #### Una volta sola, per le trincee vecchie: Prepare trench…
 
@@ -190,7 +190,9 @@ Il Section Builder è indipendente da tutto il resto: funziona su qualunque prog
 | Il Check segnala *invalid geometry* | Un poligono si incrocia | Correggi il disegno (strumento *Check validity* o *Fix geometries*) |
 | *multipart geometry* | Un elemento ha più pezzi | Dividi con *Multipart to singleparts* |
 | *missing uuid* | Trincea vecchia | **Prepare trench…** |
-| *Cannot open connection* | Connessione al server assente o errata | Controlla rete/VPN e la connessione in QGIS, poi **Test** |
+| *The central repository is not installed on this server* | Il server è raggiungibile ma non ha ancora lo schema dell'archivio centrale | Chi amministra il server lo installa da **Settings → Central repository → Set up repository…** (non serve il terminale) |
+| *Cannot open connection* / *No connection chosen* | Connessione al server assente o errata | **Settings → Central repository**: scegli la connessione e premi **Test**; controlla rete/VPN |
+| *This trench was last synchronised with … (altro server)* | La connessione ora punta a un server diverso da quello usato prima | Se è voluto, conferma; altrimenti correggi la connessione in **Settings** |
 | *Run Sync from template first* | Modello locale diverso dal server | Aggiorna il modello e **Sync from template…** |
 | Dopo Download i livelli non cambiano | La mappa non è stata ridisegnata | Zoom o *Refresh*; il programma ricarica già i livelli |
 | Ho perso del lavoro dopo un download forzato | Hai scelto *Download anyway* | Riprendi dalla copia `*.bak.gpkg` accanto al file |
@@ -242,6 +244,7 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 | **Central repository → Prepare trench…** | Add and fill `uuid`/`trench` in an existing trench GeoPackage (backup first, safe to repeat) |
 | **Central repository → Status and lock…** | Central revision, site, who holds the trench, local changes; take or release the soft lock |
 | **Central repository → Download trench…** | Replace the local features with the central copy (refuses if there are unpublished local changes; backup first) |
+| **Central repository → Set up repository…** | Administrator: install or update the central schema on the server through the chosen connection, register trenches (code, site, numbering) |
 | **Central repository → Publish trench…** | Check and send the trench GeoPackage to the central PostGIS (see [Central repository](#central-repository), a prototype) |
 | **Section Builder →** | Submenu: New section, Manage DEMs, Generate section, Populate elevation labels (see [Section Builder](#section-builder)) |
 
@@ -276,6 +279,8 @@ A central panel with two sections:
 | `central_trench`, `base_revision`, `base_fingerprint`, `last_publish_at`, `last_download_at` | Central repository bookkeeping (see [Central repository](#central-repository)) |
 
 Opening Settings on a project that has no `aTrench_settings` table (e.g. an externally created GeoPackage) writes the table from scratch, effectively **adopting** that project into the plugin ecosystem. Saving can optionally trigger Sync from template immediately after.
+
+**Central repository settings** — the PostgreSQL connection used by every Central repository action (see [Central repository](#central-repository)), stored in `~/.archaeotrench/config.json`. Auto-saved on selection; credentials stay in QGIS.
 
 **Template repository settings** — stored in `~/.archaeotrench/config.json`:
 
@@ -381,18 +386,27 @@ URL fields auto-save on focus-out — no explicit "Save" button needed.
 
 ### Model
 
-- The plugin **only edits local GeoPackages**, one per trench. A PostgreSQL/PostGIS database (schema `gis`, [`sql/gis_schema.sql`](sql/gis_schema.sql)) is only the **synchronisation point**.
+- The plugin **only edits local GeoPackages**, one per trench. A PostgreSQL/PostGIS database (schema `gis`, [`archaeotrench_utilities/sql/gis_schema.sql`](archaeotrench_utilities/sql/gis_schema.sql)) is only the **synchronisation point**.
 - **One person per trench at a time** — there is no merging. Publishing replaces the trench's slice centrally in one transaction; a revision check refuses a copy based on an older revision.
-- Unified tables with a `trench` column (`contexts`, `detail`, `elev_change`, `elevations`, `limits`). **Context numbers are unique across the whole database**; sites other than Çuka e Ajtoit are told apart by a prefix (e.g. `BAS-100`).
+- Unified tables with a `trench` column (`contexts`, `detail`, `elev_change`, `elevations`, `limits`). Context numbers are meant to be unique across the whole database, sites other than Çuka e Ajtoit being told apart by a prefix (e.g. `BAS-100`) — but **the database does not enforce this yet**: only the format of a trench's numbers is checked (`ctx_pattern`); nothing rejects the same number in two trenches.
 - **Primary keys are UUIDs generated on the client** (field `uuid`, filled by a form default), so features keep their identity across publish/download.
 - Validation is done by the database (constraints, triggers, the `publish_trench` function) and mirrored by a local **pre-check** that finds the same problems without network.
-- Transport: the QGIS PostgreSQL provider (`QgsProviderRegistry…providerMetadata('postgres').createConnection(name).executeSql()`), using a connection saved in QGIS — credentials stay in QGIS' auth manager and are never read by the plugin. No `psycopg2`. The connection name is stored in `~/.archaeotrench/config.json` (`central_connection`). Error messages are scrubbed of `password=…`.
+- Transport: the QGIS PostgreSQL provider (`QgsProviderRegistry…providerMetadata('postgres').createConnection(name).executeSql()`), using a connection saved in QGIS — credentials stay in QGIS' auth manager and are never read by the plugin. No `psycopg2`. The connection is chosen **once, in Settings → Central repository** (name stored per user in `~/.archaeotrench/config.json`, key `central_connection`); Publish, Download and Status only show it and use it. The Settings *Test* reports the server (`host:port/dbname`), the role, the central schema version and template commit versus the local ones, and whether the project's trench is registered; *New connection…* opens QGIS' PostgreSQL connection manager. Error messages are scrubbed of `password=…`.
 - Out of scope: Mergin/QFieldCloud, GeoFace MapLibre styles, orthophotos.
 
 ### Server setup
 
+The server must be PostgreSQL with **PostGIS** (the one that already hosts BraDypUS is fine). The administrator sets the repository up **from the plugin**: *Settings → Central repository → Set up repository…* (or *Central repository → Set up repository…*). The dialog shows the state of the server (installed? schema version, script revision, registered trenches) and offers:
+
+- **Install / update schema…** — after a confirmation that says what will happen, runs the bundled script [`archaeotrench_utilities/sql/gis_schema.sql`](archaeotrench_utilities/sql/gis_schema.sql) through the saved connection in a single call (one implicit transaction: it completes or changes nothing), then records in `gis.meta` the template version the schema follows (`schema_version`) and the template commit. The script only *creates what is missing* and *replaces functions*: it never drops anything and never touches other schemas (the BraDypUS tables stay as they are). It can be run again; the script carries a `script_revision` and the dialog tells when the server has an older one. The role needs the `CREATE` privilege on the database (`CREATE EXTENSION postgis` is skipped when PostGIS is already installed); otherwise the plugin says so instead of showing the SQL error.
+- **Register trench…** — code, site, numbering pattern (a POSIX regular expression, tested on the server before saving) and a description; registering an existing code updates it (double-click a row to edit).
+
+Changing the template's schema (new `template_version`) is deliberate: run *Install / update* again so that `schema_version` follows, then bring the trenches up to date with *Sync from template*.
+
+The same can be done by hand, which is what the tests do:
+
 ```bash
-psql -d <database> -f sql/gis_schema.sql
+psql -d <database> -f archaeotrench_utilities/sql/gis_schema.sql
 ```
 
 ```sql
@@ -428,6 +442,7 @@ Each of the five layers needs `uuid TEXT(36)` and `trench TEXT(30)` (`limits` al
 | `base_revision` | Publish, Download | central revision this copy is based on |
 | `base_fingerprint` | Publish, Download | fingerprint of the local data at that moment |
 | `last_publish_at`, `last_download_at` | Publish, Download | UTC timestamps |
+| `central_server` | Publish, Download | non-secret identity of the server last used (`host:port/dbname`); a connection pointing elsewhere raises `ATU_OTHER_SERVER` and asks for confirmation |
 
 **Dirty check.** A GeoPackage is *dirty* when the fingerprint of its current data differs from `base_fingerprint`. The fingerprint is a SHA-256 of a canonical JSON: fixed table order, rows sorted by `uuid`, sorted keys, and geometries re-encoded as 2D little-endian WKB with coordinates **rounded to 3 decimals for the hash only** (so float noise or a different WKB writer never marks a trench as modified). A freshly deployed, still empty GeoPackage counts as clean.
 
@@ -471,7 +486,7 @@ Layers must not be in edit mode; after the write the dialog reloads them.
 
 ### Status and lock…
 
-`gis.trench_status` feeds the dialog: site, numbering pattern, central revision with who/when, the local base revision and whether a newer one exists, the lock, `current_user`, central `schema_version`. The lock is a **soft lock** — informative, it never blocks publish or download (the revision check protects the data). `take_trench` refreshes your own lock (and note); on somebody else's it raises `ATU_LOCKED` (holder, since when, note) unless `force`, which the dialog asks you to confirm; `release_trench` behaves alike. The **Test** button of the publish dialog compares the central `schema_version` (and `template_commit`, if recorded) with the local ones.
+`gis.trench_status` feeds the dialog: site, numbering pattern, central revision with who/when, the local base revision and whether a newer one exists, the lock, `current_user`, central `schema_version`. The lock is a **soft lock** — informative, it never blocks publish or download (the revision check protects the data). `take_trench` refreshes your own lock (and note); on somebody else's it raises `ATU_LOCKED` (holder, since when, note) unless `force`, which the dialog asks you to confirm; `release_trench` behaves alike. The *Test* button in Settings compares the central `schema_version` (and `template_commit`, if recorded) with the local ones.
 
 ### Error codes
 
@@ -480,12 +495,15 @@ Layers must not be in edit mode; after the write the dialog reloads them.
 | `ATU_SCHEMA_MISMATCH` | publish, download | local vs central template version → *Sync from template* |
 | `ATU_UNKNOWN_TRENCH` | all | trench not registered |
 | `ATU_NOT_PUBLISHED` | download | nothing published yet |
+| `ATU_NO_SCHEMA` | all | the schema `gis` (or one of its functions) is missing or out of date on the server → *Set up repository…* |
+| `ATU_PERMISSION` | all | the PostgreSQL role is not allowed to do this (for the installer: needs `CREATE` on the database) |
 | `ATU_REVISION_CONFLICT` | publish | who published, when, which revision |
 | `ATU_INVALID_GEOMETRY` | publish (trigger) | table, context, GEOS reason |
 | `ATU_CONTEXT_PATTERN` | publish | context, table, expected pattern |
 | `ATU_MISSING_UUID`, `ATU_DUPLICATE_UUID`, `ATU_UUID_OTHER_TRENCH`, `ATU_PAYLOAD_INCOMPLETE` | publish | integrity problems (normally caught by the pre-check) |
 | `ATU_LOCKED` | take/release | holder and since when |
 | client-side: `ATU_PRECHECK`, `ATU_LOCAL_DIRTY`, `ATU_NOT_PREPARED` | plugin | problems list / unpublished changes / missing columns |
+| client-side: `ATU_NO_CONNECTION`, `ATU_OTHER_SERVER` | plugin | no connection chosen in Settings / the connection points to another server than the one last used by this GeoPackage |
 
 ### Measured size and speed
 
@@ -545,7 +563,7 @@ Project variables (`sb_section_name`, `sb_registered_dems`, `sb_sample_interval`
 
 Requires QGIS **3.16** or above (including QGIS 4.x). No additional Python dependencies — stdlib and the QGIS API only.
 
-For the central repository you also need a PostgreSQL connection saved in QGIS (*Data Source Manager → PostgreSQL*) and the server set up as described in [Central repository](#central-repository).
+For the central repository you also need a PostgreSQL connection saved in QGIS (*Data Source Manager → PostgreSQL*) and chosen in **Settings → Central repository**, and the server set up as described in [Central repository](#central-repository).
 
 **Releases.** `./release.sh [major|minor|patch|x.y.z]` bumps `metadata.txt`, commits, tags `vX.Y.Z` and pushes; the GitHub Actions workflow builds the plugin zip, which is distributed directly to the team.
 
@@ -667,12 +685,15 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `sb_project.py` | Section Builder: section init, `sb_*` table creation, DEM widget configuration |
 | `sb_generate.py` | Section Builder: DEM sampling along annotations, lin_x calculation, `sb_section_ln` output |
 | `sb_elevations.py` | Section Builder: elevation label population by closest-segment search on `sb_section_ln` |
-| `central.py` | Central repository: saved-connection setting, `executeSql` transport, publish / download / status / lock, error mapping and messages |
+| `central.py` | Central repository: connection setting and server identity, `executeSql` transport, publish / download / status / lock, error mapping and messages |
 | `central_payload.py` | Central repository: GeoPackage → canonical payload and fingerprint (stdlib only) |
 | `central_precheck.py` | Central repository: local pre-checks before publishing (geometry, uuid, context, trench, numbering pattern) |
 | `central_apply.py` | Central repository: diff-by-uuid write of a downloaded trench into the GeoPackage (one transaction, working R-tree functions) |
 | `central_migrate.py` | Central repository: prepare an existing GeoPackage (uuid/trench columns, backup, restore on failure) |
 | `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` / `dialog_central_status.py` | Prepare, Publish, Download and Status-and-lock dialogs |
+| `central_admin.py` / `dialog_central_admin.py` | Central repository: install/update the schema from the bundled script, register trenches (administrator) |
+| `sql/gis_schema.sql` | The central PostGIS schema and functions, bundled in the plugin zip |
+| `central_widgets.py` | Read-only "which server" bar shared by the central dialogs (link to Settings) |
 | `icons.py` | Theme-aware Tabler icon loading (palette-based SVG recolouring) |
 | `compat.py` | Qt5 / Qt6 / QGIS 3 / QGIS 4 compatibility shims |
 
@@ -689,6 +710,7 @@ Run them with the Python that QGIS uses (in the QGIS Python console: `import sys
 | `tests/test_central_publish.py <gpkg> <workdir>` | Docker | publish, conflict, forced publish, schema/trench errors, scrubbed passwords, transport timings |
 | `tests/test_central_download.py <gpkg> <workdir>` | Docker | dirty guard, backup, diff write, R-tree consistency, rollback, fingerprints |
 | `tests/test_central_lock.py <gpkg> <workdir>` | Docker | site, numbering pattern (local and server), soft lock with two roles |
+| `tests/test_central_install.py <workdir>` | Docker | installer on a bare server: unprivileged role refused, BraDypUS-like table untouched, idempotent, update path, trench registration (needs no GeoPackage) |
 | `tests/proto_central.py <gpkg>` | Docker (QGIS-free) | server-side checks and scaling timings |
 | `tests/test_context_browser.py . <workdir>` | — | the Context browser (**currently stops at a pre-existing Qt6 error** in `setCheckState` with an integer) |
 

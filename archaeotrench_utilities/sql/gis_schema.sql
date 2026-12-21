@@ -1,9 +1,15 @@
 -- ArchaeoTrench Utilities — central repository, schema `gis`.
--- PROTOTYPE: publish_trench + download_trench only (no RLS, locks,
--- history, BraDypUS views yet). See the central-repository spec.
--- Optional informational key: INSERT INTO gis.meta VALUES ('template_commit', '<git short hash of the template>').
--- Requires PostGIS. After installing: INSERT INTO gis.meta VALUES ('schema_version', '<template_version of schema.sql>');
--- (currently 2026-12-20) — it must match the template, or publishing is refused.
+-- PROTOTYPE: publish / download / soft lock only (no RLS, history, BraDypUS views yet).
+--
+-- Installed by the plugin (Central repository → Set up repository…) or with
+--   psql -d <database> -f gis_schema.sql
+-- Safe to run again: everything is "create if missing" / "create or replace"; it never
+-- drops or touches other schemas (e.g. the BraDypUS tables). It needs CREATE on the
+-- database, and PostGIS (CREATE EXTENSION is skipped when it is already installed).
+-- gis.meta.schema_version must equal the template's template_version, or publishing is
+-- refused: the plugin writes it at install time. 'template_commit' is optional.
+--
+-- script_revision: 1
 
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE SCHEMA IF NOT EXISTS gis;
@@ -401,3 +407,7 @@ BEGIN
         'schema_version', (SELECT value FROM gis.meta WHERE key = 'schema_version'),
         'template_commit', (SELECT value FROM gis.meta WHERE key = 'template_commit'));
 END $$;
+
+-- Which revision of this script is installed (the plugin compares it with its own copy).
+INSERT INTO gis.meta (key, value) VALUES ('script_revision', '1')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;

@@ -15,9 +15,9 @@ archaeotrench_utilities/      the plugin package (copied/symlinked into the QGIS
   quota.py dialog_quota.py                 Auto-elevation from a DEM
   central*.py dialog_central_*.py          Central PostGIS repository: prepare / publish / download / status + soft lock
   sb_*.py dialog_sb_*.py                   Section Builder (independent of the template system)
+  sql/gis_schema.sql                       central PostGIS schema (bundled; installed by central_admin.py)
   icons/ styles/                           Tabler SVG icons (recoloured at runtime), bundled QMLs
 tests/                        headless tests (Context browser; central_* tests, three of them need Docker — see README)
-sql/gis_schema.sql            central PostGIS schema and functions (prototype)
 release.sh                    bump version, tag, push → GitHub Actions builds the release zip
 ```
 
@@ -57,6 +57,8 @@ Reproduced headless with plain QGIS calls (no plugin code), so it is not specifi
 
 - The plugin only ever edits local GeoPackages; PostGIS (`gis`) is the sync point. The server function `gis.publish_trench` is the single write path; `download_trench`, `trench_status` are read only. Details, error codes and limits: README → *Central repository*.
 - `gis.meta.schema_version` must equal the template's `template_version` (currently 2026-12-20): bump both together whenever the template schema changes.
+- The schema script is bundled in the package and installed by the plugin (`central_admin.py`): keep it idempotent (create if missing / create or replace, never drop) and bump its `script_revision` header **and** the final `gis.meta` upsert whenever you change it.
+- Parse QGIS' `executeSql` errors only after the last `ERROR:` (QGIS echoes the whole SQL before it).
 - The lock (`gis.trench_locks`) is **informative only** — never make it block publish/download; the revision check is the protection.
 - Geometries travel as hex WKB under key `geom`; the fingerprint rounds coordinates to 3 decimals for the hash only (`central_payload.py`).
 - GeoPackage R-tree triggers need real `ST_*` functions when geometries are written with plain `sqlite3` (`central_apply.connect`); non-geometry updates may use no-op stubs.

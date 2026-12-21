@@ -13,6 +13,7 @@ from qgis.PyQt.QtWidgets import (
 
 from .compat import BTN_CLOSE, BTN_ROLE_ACTION, HORIZONTAL, MSGBOX_NO, MSGBOX_YES
 from . import central
+from .central_widgets import ConnectionBar
 
 
 class CentralStatusDialog(QDialog):
@@ -23,7 +24,7 @@ class CentralStatusDialog(QDialog):
         self.setMinimumWidth(520)
         self._gpkg = self._find_gpkg()
         self._build_ui()
-        if self._gpkg and self._conn.count():
+        if self._gpkg and self._bar.connection():
             self._refresh()
 
     @staticmethod
@@ -37,17 +38,13 @@ class CentralStatusDialog(QDialog):
         form = QFormLayout()
         self._trench = QLineEdit(central.project_trench(self._gpkg) if self._gpkg else "")
         form.addRow("Trench:", self._trench)
-        self._conn = QComboBox()
-        names = central.list_connections()
-        self._conn.addItems(names)
-        saved = central.get_connection_name()
-        if saved in names:
-            self._conn.setCurrentText(saved)
-        form.addRow("PostgreSQL connection:", self._conn)
         self._note = QLineEdit()
         self._note.setPlaceholderText("optional note shown to colleagues, e.g. 'surveying until Friday'")
         form.addRow("Note:", self._note)
         layout.addLayout(form)
+        self._bar = ConnectionBar(self._iface, self)
+        self._bar.changed.connect(self._update_enabled)
+        layout.addWidget(self._bar)
 
         self._text = QPlainTextEdit()
         self._text.setReadOnly(True)
@@ -68,8 +65,13 @@ class CentralStatusDialog(QDialog):
         self._btn_release.clicked.connect(self._on_release)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        for b in (self._btn_refresh, self._btn_take, self._btn_release):
-            b.setEnabled(bool(names))
+        self._update_enabled()
+
+    def _update_enabled(self):
+        if hasattr(self, "_btn_refresh"):
+            ok = bool(self._bar.connection())
+            for b in (self._btn_refresh, self._btn_take, self._btn_release):
+                b.setEnabled(ok)
 
     # ------------------------------------------------------------------
 
@@ -78,8 +80,10 @@ class CentralStatusDialog(QDialog):
         if not trench:
             QMessageBox.warning(self, "Input required", "Please enter the trench code.")
             return None
-        conn = self._conn.currentText()
-        central.set_connection_name(conn)
+        conn = self._bar.connection()
+        if not conn:
+            QMessageBox.warning(self, "Connection", "Choose the PostgreSQL connection in Settings → Central repository.")
+            return None
         return trench, conn
 
     def _refresh(self):

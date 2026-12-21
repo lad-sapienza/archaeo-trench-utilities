@@ -67,7 +67,7 @@ def main():
                 break
             time.sleep(1)
         time.sleep(2)
-        rc, _, e = psql(open(os.path.join(HERE, "..", "sql", "gis_schema.sql")).read())
+        rc, _, e = psql(open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
         check("central schema installed", rc == 0, e)
         rc, _, e = psql(
             "INSERT INTO gis.meta VALUES ('schema_version','%s'),('template_commit','abc1234');"
@@ -179,7 +179,7 @@ def main():
         QgsProject.instance().addMapLayer(QgsVectorLayer("%s|layername=detail" % A, "detail", "ogr"))
         from archaeotrench_utilities.dialog_central_status import CentralStatusDialog
         dlg = CentralStatusDialog(None)
-        dlg._trench.setText("T1"); dlg._conn.setCurrentText("atu_bob"); dlg._refresh()
+        dlg._trench.setText("T1"); central.set_connection_name("atu_bob"); dlg._bar.refresh(); dlg._refresh()
         text = dlg._text.toPlainText()
         check("status dialog shows site, revision and lock",
               "site caj" in text and "Central revision 1" in text and "alice" in text and "Lock:" in text, text)

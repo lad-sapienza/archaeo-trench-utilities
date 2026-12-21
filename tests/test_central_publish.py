@@ -80,7 +80,7 @@ def main():
                 break
             time.sleep(1)
         time.sleep(2)
-        rc, _, err = psql(open(os.path.join(HERE, "..", "sql", "gis_schema.sql")).read())
+        rc, _, err = psql(open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
         check("central schema installed", rc == 0, err)
         psql("INSERT INTO gis.meta VALUES ('schema_version','2026-10-10');"
              "INSERT INTO gis.trenches(trench) VALUES ('T1');")
@@ -88,14 +88,19 @@ def main():
         md = QgsProviderRegistry.instance().providerMetadata("postgres")
         # A saved connection exactly as the Data Source Manager stores it.
         from qgis.core import QgsSettings
-        def save_conn(name, port):
+        def save_conn(name, port, host="127.0.0.1"):
             st = QgsSettings()
             base = "PostgreSQL/connections/%s/" % name
-            for k, v in (("host", "127.0.0.1"), ("port", str(port)), ("database", "postgres"),
+            for k, v in (("host", host), ("port", str(port)), ("database", "postgres"),
                          ("username", "postgres"), ("password", "x"), ("saveUsername", "true"),
                          ("savePassword", "true"), ("sslmode", "SslDisable")):
                 st.setValue(base + k, v)
         save_conn("atu_test", PORT)
+        psql("CREATE DATABASE empty_db")
+        st = QgsSettings()   # saved up front: QGIS lists connections once it has read them
+        for k, v in (("host", "127.0.0.1"), ("port", str(PORT)), ("database", "empty_db"), ("username", "postgres"),
+                     ("password", "x"), ("saveUsername", "true"), ("savePassword", "true"), ("sslmode", "SslDisable")):
+            st.setValue("PostgreSQL/connections/atu_empty/" + k, v)
         check("saved QGIS connection listed", "atu_test" in central.list_connections())
         check("central schema version read through the provider",
               central.central_schema_version("atu_test") == "2026-10-10")
@@ -184,17 +189,86 @@ def main():
             check("…and its message does not contain the password", "password='x'" not in str(e) and "***" in str(e), str(e))
 
         # 7. dialog smoke test
+        central.set_connection_name("atu_test")
         set_trench(gp, "T1")
         layer = QgsVectorLayer("%s|layername=detail" % gp, "detail", "ogr")
         QgsProject.instance().addMapLayer(layer)
         from archaeotrench_utilities.dialog_central_publish import CentralPublishDialog
         dlg = CentralPublishDialog(None)
         check("dialog finds the GeoPackage and the connection",
-              dlg._gpkg == gp and dlg._conn.currentText() in ("atu_dead", "atu_test"), (dlg._gpkg, gp, dlg._conn.currentText()))
+              dlg._gpkg == gp and dlg._bar.connection() == "atu_test", (dlg._gpkg, gp, dlg._bar.connection()))
         check("dialog shows state", "central revision 3" in dlg._state.text(), dlg._state.text())
         dlg._trench.setText("T1"); dlg._on_check()
         check("dialog check reports ready", "ready to publish" in dlg._log.toPlainText(), dlg._log.toPlainText())
         QgsProject.instance().removeAllMapLayers()
+
+        # 7b. the connection is chosen once, in Settings
+        central.set_connection_name("")
+        try:
+            central.require_connection()
+            check("no connection chosen → ATU_NO_CONNECTION", False)
+        except central.CentralError as e:
+            check("no connection chosen → ATU_NO_CONNECTION", e.code == "ATU_NO_CONNECTION" and "Settings" in str(e), e)
+        dlg = CentralPublishDialog(None)
+        check("…the dialogs are disabled and say so",
+              not dlg._btn_publish.isEnabled() and "Settings" in dlg._bar._label.text(), dlg._bar._label.text())
+        from archaeotrench_utilities.dialog_settings import SettingsDialog
+        QgsProject.instance().addMapLayer(QgsVectorLayer("%s|layername=detail" % gp, "detail", "ogr"))
+        sd = SettingsDialog(None)
+        items = [sd._conn_combo.itemText(i) for i in range(sd._conn_combo.count())]
+        check("Settings lists the saved connections", "atu_test" in items and "(none)" in items, items)
+        sd._conn_combo.setCurrentText("atu_test"); sd._on_connection_chosen()
+        check("choosing one saves it", central.get_connection_name() == "atu_test")
+        sd._on_test_connection()
+        info = sd._conn_info.text()
+        check("Test reports server, role, versions and the trench",
+              "Connected" in info and "127.0.0.1:%d/postgres" % PORT in info and "postgres" in info
+              and "2026-10-10" in info and "registered" in info, info)
+        check("…and no password appears", "password" not in info.lower() and ">x<" not in info)
+        dlg = CentralPublishDialog(None)
+        check("dialogs now show the chosen server read only",
+              dlg._btn_publish.isEnabled() and "atu_test" in dlg._bar._label.text(), dlg._bar._label.text())
+        QgsProject.instance().removeAllMapLayers()
+
+        # 7b2. a server without the central schema: a clear message, the connection itself is fine
+        info = central.test_connection("atu_empty")
+        check("test on a server without the schema: connected, schema not installed",
+              info["user"] == "postgres" and info["schema_installed"] is False, info)
+        try:
+            central.trench_status("T1", "atu_empty")
+            check("publish/status on it → ATU_NO_SCHEMA", False)
+        except central.CentralError as e:
+            check("publish/status on it → ATU_NO_SCHEMA with install hint",
+                  e.code == "ATU_NO_SCHEMA" and "Set up repository" in str(e) and "relation" not in str(e), e)
+        sd = SettingsDialog(None)
+        sd._fill_connections(); sd._conn_combo.setCurrentText("atu_empty")
+        sd._on_test_connection()
+        check("Settings explains it instead of 'Not connected'",
+              "not installed" in sd._conn_info.text() and "Not connected" not in sd._conn_info.text(), sd._conn_info.text())
+        central.set_connection_name("atu_test")
+
+        # 7c. a different server than the one used before is not accepted silently
+        check("server identity stored after publishing",
+              deploy.read_setting(gp, central.S_SERVER) == "127.0.0.1:%d/postgres" % PORT,
+              deploy.read_setting(gp, central.S_SERVER))
+        save_conn("atu_alias", PORT, host="localhost")
+        try:
+            central.publish_trench(gp, "T1", "atu_alias")
+            check("other server → ATU_OTHER_SERVER", False)
+        except central.CentralError as e:
+            check("other server → ATU_OTHER_SERVER naming both", e.code == "ATU_OTHER_SERVER"
+                  and "127.0.0.1" in str(e) and "localhost" in str(e), e)
+        check("…and the stored identity is unchanged",
+              deploy.read_setting(gp, central.S_SERVER) == "127.0.0.1:%d/postgres" % PORT)
+        try:
+            central.download_trench(gp, "T1", "atu_alias")
+            check("download from another server → ATU_OTHER_SERVER", False)
+        except central.CentralError as e:
+            check("download from another server → ATU_OTHER_SERVER", e.code == "ATU_OTHER_SERVER", e)
+        res = central.publish_trench(gp, "T1", "atu_alias", accept_new_server=True)
+        check("accepted → goes through and the identity follows",
+              res["revision"] >= 3 and deploy.read_setting(gp, central.S_SERVER) == "localhost:%d/postgres" % PORT)
+        central.publish_trench(gp, "T1", "atu_test", accept_new_server=True)
 
         # 8. transport: does executeSql carry big payloads?
         print("\nexecuteSql transport (detail polygons replicated, trench T1):")

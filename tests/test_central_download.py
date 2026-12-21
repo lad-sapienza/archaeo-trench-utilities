@@ -113,7 +113,7 @@ def main():
                 break
             time.sleep(1)
         time.sleep(2)
-        rc, _, err = psql(open(os.path.join(HERE, "..", "sql", "gis_schema.sql")).read())
+        rc, _, err = psql(open(os.path.join(HERE, "..", "archaeotrench_utilities", "sql", "gis_schema.sql")).read())
         check("central schema installed (incl. download_trench)", rc == 0, err)
         psql("INSERT INTO gis.meta VALUES ('schema_version','%s');"
              "INSERT INTO gis.trenches(trench) VALUES ('T1'),('T2');" % VERSION)
@@ -252,7 +252,8 @@ def main():
         check("dialog finds the GeoPackage and shows state",
               dlg._gpkg == B and "central revision 2" in dlg._state.text(), dlg._state.text())
         dlg._trench.setText("T1")
-        dlg._conn.setCurrentText("atu_test")
+        central.set_connection_name("atu_test")
+        dlg._bar.refresh()
         dlg._on_download()
         check("dialog download reports up to date", "up to date" in dlg._log.toPlainText(), dlg._log.toPlainText())
         QgsProject.instance().removeAllMapLayers()

@@ -9,6 +9,7 @@ from qgis.PyQt.QtWidgets import (
 
 from .compat import BTN_CLOSE, BTN_ROLE_ACCEPT, HORIZONTAL, MSGBOX_NO, MSGBOX_YES
 from . import central
+from .central_widgets import ConnectionBar
 
 
 class CentralDownloadDialog(QDialog):
@@ -38,16 +39,10 @@ class CentralDownloadDialog(QDialog):
         self._trench.setPlaceholderText("trench code as registered centrally, e.g. T23")
         form.addRow("Trench:", self._trench)
 
-        row = QHBoxLayout()
-        self._conn = QComboBox()
-        names = central.list_connections()
-        self._conn.addItems(names)
-        saved = central.get_connection_name()
-        if saved in names:
-            self._conn.setCurrentText(saved)
-        row.addWidget(self._conn, 1)
-        form.addRow("PostgreSQL connection:", row)
         layout.addLayout(form)
+        self._bar = ConnectionBar(self._iface, self)
+        self._bar.changed.connect(self._update_enabled)
+        layout.addWidget(self._bar)
 
         warn = QLabel("The local features are replaced by the central copy of the trench. "
                       "A backup of the GeoPackage is made first.")
@@ -68,7 +63,11 @@ class CentralDownloadDialog(QDialog):
         self._btn.clicked.connect(self._on_download)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self._btn.setEnabled(bool(self._gpkg and names))
+        self._update_enabled()
+
+    def _update_enabled(self):
+        if hasattr(self, "_btn"):
+            self._btn.setEnabled(bool(self._gpkg and self._bar.connection()))
 
     def _refresh_state(self):
         if not self._gpkg:
@@ -94,7 +93,10 @@ class CentralDownloadDialog(QDialog):
 
     def _on_download(self):
         trench = self._trench.text().strip()
-        conn = self._conn.currentText()
+        conn = self._bar.connection()
+        if not conn:
+            QMessageBox.warning(self, "Connection", "Choose the PostgreSQL connection in Settings → Central repository.")
+            return
         if not trench:
             QMessageBox.warning(self, "Input required", "Please enter the trench code.")
             return
@@ -103,7 +105,6 @@ class CentralDownloadDialog(QDialog):
             QMessageBox.warning(self, "Layers in edit mode",
                                 "Toggle editing off (saving) first on: %s" % ", ".join(edits))
             return
-        central.set_connection_name(conn)
         self._log.clear()
         self._say("Downloading %s …" % trench)
         self._btn.setEnabled(False)
@@ -113,10 +114,19 @@ class CentralDownloadDialog(QDialog):
             self._btn.setEnabled(True)
             self._refresh_state()
 
-    def _download(self, trench, conn, force):
+    def _download(self, trench, conn, force, new_server=False):
         try:
-            res = central.download_trench(self._gpkg, trench, conn, force=force)
+            res = central.download_trench(self._gpkg, trench, conn, force=force,
+                                          accept_new_server=new_server)
         except central.CentralError as e:
+            if e.code == "ATU_OTHER_SERVER" and not new_server:
+                ans = QMessageBox.question(
+                    self, "Different server?", "%s\n\nDownload from the new server?" % e,
+                    MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)
+                if ans == MSGBOX_YES:
+                    return self._download(trench, conn, force, True)
+                self._say("Cancelled: %s" % e)
+                return
             if e.code == "ATU_LOCAL_DIRTY" and not force:
                 ans = QMessageBox.question(
                     self, "Download anyway?",
@@ -124,7 +134,7 @@ class CentralDownloadDialog(QDialog):
                     "(they stay in the backup)." % e, MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)
                 if ans == MSGBOX_YES:
                     self._say("Downloading anyway …")
-                    return self._download(trench, conn, True)
+                    return self._download(trench, conn, True, new_server)
                 self._say("Cancelled: %s" % e)
                 return
             self._say("Not downloaded: %s" % e)

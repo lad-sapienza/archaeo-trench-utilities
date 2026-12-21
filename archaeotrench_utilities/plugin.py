@@ -125,6 +125,10 @@ class ArchaeoTrenchPlugin:
             "cloud-upload", "Publish trench…",
             "check and send this trench's GeoPackage to the central PostGIS repository",
             self.run_central_publish)
+        act_setup = central_action(
+            "settings", "Set up repository…",
+            "install or update the central schema on the server and register trenches (administrator)",
+            self.run_central_admin)
 
         self._toolbar.addSeparator()
         # Split button: click → Status and lock (read only); arrow → all central actions
@@ -132,7 +136,7 @@ class ArchaeoTrenchPlugin:
         central_btn.setPopupMode(TOOLBTN_MENU_POPUP)
         central_btn.setDefaultAction(act_status)
         central_drop = QMenu(central_btn)
-        for act in (act_status, act_download, act_publish, act_prepare):
+        for act in (act_status, act_download, act_publish, act_prepare, act_setup):
             central_drop.addAction(act)
         central_btn.setMenu(central_drop)
         self._toolbar.addWidget(central_btn)
@@ -287,6 +291,10 @@ class ArchaeoTrenchPlugin:
     def run_central_publish(self):
         from .dialog_central_publish import CentralPublishDialog
         exec_dialog(CentralPublishDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_admin(self):
+        from .dialog_central_admin import CentralAdminDialog
+        exec_dialog(CentralAdminDialog(self._iface, self._iface.mainWindow()))
 
     def run_central_status(self):
         from .dialog_central_status import CentralStatusDialog

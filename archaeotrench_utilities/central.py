@@ -29,6 +29,7 @@ S_BASE_REV = "base_revision"
 S_BASE_FP = "base_fingerprint"
 S_LAST_PUBLISH = "last_publish_at"
 S_LAST_DOWNLOAD = "last_download_at"
+S_SERVER = "central_server"           # non-secret identity of the server last used: host:port/dbname
 
 # Server error codes → message templates ({key} filled from the DETAIL json).
 MESSAGES = {
@@ -52,6 +53,17 @@ MESSAGES = {
     "ATU_LOCAL_DIRTY":
         "This GeoPackage has changes that were never published; downloading would "
         "overwrite them. Publish first, or download anyway (a backup is made).",
+    "ATU_NO_SCHEMA":
+        "The central repository is not installed on this server (or is out of date): "
+        "the schema 'gis' or one of its functions is missing. Ask the server administrator "
+        "to run Central repository → Set up repository….",
+    "ATU_NO_CONNECTION":
+        "No PostgreSQL connection is chosen for the central repository. "
+        "Choose it in Settings → Central repository.",
+    "ATU_OTHER_SERVER":
+        "This trench was last synchronised with {saved}, but the chosen connection "
+        "points to {current}. Check the connection in Settings → Central repository, "
+        "or continue to use the new server.",
     "ATU_LOCKED":
         "Trench {trench} is held by {held_by} since {held_at}.",
     "ATU_CONTEXT_PATTERN":
@@ -85,6 +97,65 @@ def set_connection_name(name: str):
     cfg = git_manager.load_config()
     cfg[CONFIG_KEY] = name
     git_manager.save_config(cfg)
+
+
+def require_connection() -> str:
+    """The connection chosen in Settings; CentralError ATU_NO_CONNECTION if none/unknown."""
+    name = get_connection_name()
+    if not name or name not in list_connections():
+        raise CentralError(MESSAGES["ATU_NO_CONNECTION"], "ATU_NO_CONNECTION")
+    return name
+
+
+def connection_identity(connection_name: str) -> str:
+    """Non-secret identity of a saved connection: host:port/dbname (or service)."""
+    from qgis.core import QgsDataSourceUri
+    md = _pg_metadata()
+    try:
+        uri = QgsDataSourceUri(md.createConnection(connection_name).uri())
+    except Exception as e:
+        raise CentralError("Cannot open connection '%s': %s" % (connection_name, _scrub(str(e))))
+    if uri.host():
+        return "%s:%s/%s" % (uri.host(), uri.port() or "5432", uri.database())
+    return "service %s/%s" % (uri.service(), uri.database())
+
+
+def check_server(gpkg_path: str, connection_name: str, accept_new: bool = False) -> str:
+    """Refuse (ATU_OTHER_SERVER) when the GeoPackage was last synchronised with another
+    server and the user has not accepted the change. Returns the current identity."""
+    from .deploy import read_setting
+    current = connection_identity(connection_name)
+    saved = read_setting(gpkg_path, S_SERVER)
+    if saved and saved != current and not accept_new:
+        raise CentralError(MESSAGES["ATU_OTHER_SERVER"].format(saved=saved, current=current),
+                           "ATU_OTHER_SERVER", {"saved": saved, "current": current})
+    return current
+
+
+def test_connection(connection_name: str, gpkg_path: str | None = None) -> dict:
+    """Connect and report: identity, role, central schema/template versions and, for
+    the project's trench, whether it is registered. Raises CentralError on failure."""
+    from .deploy import read_setting
+    who = execute_sql(connection_name, "SELECT current_user")[0][0]     # the connection itself
+    info = {"identity": connection_identity(connection_name), "user": who,
+            "schema_installed": True, "schema_version": None, "template_commit": None,
+            "local_version": None, "trench": None, "trench_registered": None}
+    try:
+        meta = central_meta(connection_name)
+    except CentralError as e:
+        if e.code != "ATU_NO_SCHEMA":
+            raise
+        info["schema_installed"] = False
+        return info
+    info["schema_version"] = meta.get("schema_version")
+    info["template_commit"] = meta.get("template_commit")
+    if gpkg_path:
+        info["local_version"] = read_setting(gpkg_path, "template_version")
+        info["trench"] = project_trench(gpkg_path) or None
+        if info["trench"]:
+            rows = execute_sql(connection_name, "SELECT 1 FROM gis.trenches WHERE trench = %s" % _q(info["trench"]))
+            info["trench_registered"] = bool(rows)
+    return info
 
 
 def list_connections() -> list[str]:
@@ -124,21 +195,33 @@ def _scrub(text: str) -> str:
 
 def _map_error(text: str) -> CentralError:
     text = _scrub(text)
-    m = re.search(r"\b(ATU_[A-Z_]+)\b", text)
+    # QGIS echoes the failing SQL (a whole payload or script) before the server's message:
+    # read only what follows the LAST "ERROR:" (the echo may contain the word), or ATU_ words inside the echoed SQL would be mistaken
+    # for the error code.
+    i = text.rfind("ERROR:")
+    core = text[i:] if i >= 0 else text
+    if re.search(r'(relation "gis\.|function gis\.|schema "gis")', core) and "does not exist" in core:
+        return CentralError(MESSAGES["ATU_NO_SCHEMA"], "ATU_NO_SCHEMA")
+    m = re.search(r"\b(ATU_[A-Z_]+)\b", core)
     if not m:
-        if "permission denied" in text or "row-level security" in text:
-            return CentralError("You are not allowed to publish this trench.")
-        return CentralError(text.strip() or "Unknown database error")
+        if "permission denied" in core or "row-level security" in core or "must be owner" in core \
+                or "must be superuser" in core:
+            return CentralError("The server refused the operation: your PostgreSQL role is not "
+                                "allowed to do this.", "ATU_PERMISSION")
+        brief = core.strip()
+        if len(brief) > 400:
+            brief = brief[:400].rstrip() + " …"
+        return CentralError(brief or "Unknown database error")
     code = m.group(1)
     detail = {}
-    d = re.search(r"DETAIL:\s*(\{.*\})", text, re.S)
+    d = re.search(r"DETAIL:\s*(\{.*\})", core, re.S)
     if d:
         try:
             detail = json.loads(d.group(1))
         except ValueError:
             # QGIS may flatten the message; take the outermost {...}
             try:
-                detail = json.loads(text[text.index("{"): text.rindex("}") + 1])
+                detail = json.loads(core[core.index("{"): core.rindex("}") + 1])
             except ValueError:
                 detail = {}
     tpl = MESSAGES.get(code, code)
@@ -251,7 +334,7 @@ def local_state(gpkg_path: str) -> dict:
 
 
 def publish_trench(gpkg_path: str, trench: str, connection_name: str,
-                   force: bool = False) -> dict:
+                   force: bool = False, accept_new_server: bool = False) -> dict:
     """Pre-checks → payload → one server call → local bookkeeping.
 
     Raises CentralError (message ready for the user) on any failure; nothing is
@@ -261,6 +344,7 @@ def publish_trench(gpkg_path: str, trench: str, connection_name: str,
     from . import central_precheck
     from .deploy import read_setting, write_setting, _plugin_version
 
+    identity = check_server(gpkg_path, connection_name, accept_new_server)
     status = trench_status(trench, connection_name)      # also: unknown trench → clear error
     problems = central_precheck.check_geopackage(gpkg_path, trench, status.get("ctx_pattern"))
     if problems:
@@ -290,6 +374,7 @@ def publish_trench(gpkg_path: str, trench: str, connection_name: str,
     except Exception:
         raise CentralError("Unexpected answer from the server: %r" % (rows,))
 
+    write_setting(gpkg_path, S_SERVER, identity)
     write_setting(gpkg_path, S_TRENCH, trench)
     write_setting(gpkg_path, S_BASE_REV, str(result["revision"]))
     write_setting(gpkg_path, S_BASE_FP, fp)
@@ -334,7 +419,7 @@ def backup_geopackage(gpkg_path: str) -> str:
 
 
 def download_trench(gpkg_path: str, trench: str, connection_name: str,
-                    force: bool = False) -> dict:
+                    force: bool = False, accept_new_server: bool = False) -> dict:
     """Bring the central copy of `trench` into the GeoPackage.
 
     Refuses (ATU_LOCAL_DIRTY) when the GeoPackage has unpublished changes,
@@ -348,6 +433,7 @@ def download_trench(gpkg_path: str, trench: str, connection_name: str,
     trench = (trench or "").strip()
     if not trench:
         raise CentralError("Trench code is empty.")
+    identity = check_server(gpkg_path, connection_name, accept_new_server)
     missing = central_apply.missing_columns(gpkg_path)
     if missing:
         need_prepare = any(m.endswith((".uuid", ".trench")) or m.endswith("(table)") for m in missing)
@@ -376,6 +462,7 @@ def download_trench(gpkg_path: str, trench: str, connection_name: str,
     revision = int(remote["revision"])
     base = int(read_setting(gpkg_path, S_BASE_REV) or 0)
     if not state["dirty"] and revision == base and read_setting(gpkg_path, S_TRENCH) == trench:
+        write_setting(gpkg_path, S_SERVER, identity)
         return {"changed": False, "revision": revision, "backup": None,
                 "counts": {}, "published_by": remote.get("published_by"),
                 "published_at": remote.get("published_at"), "fingerprint": state["fingerprint"],
@@ -390,6 +477,7 @@ def download_trench(gpkg_path: str, trench: str, connection_name: str,
 
     new_tables, problems = cp.read_trench(gpkg_path, trench)
     fp = cp.fingerprint(new_tables)
+    write_setting(gpkg_path, S_SERVER, identity)
     write_setting(gpkg_path, S_TRENCH, trench)
     write_setting(gpkg_path, S_BASE_REV, str(revision))
     write_setting(gpkg_path, S_BASE_FP, fp)

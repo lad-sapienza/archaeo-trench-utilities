@@ -11,6 +11,7 @@ from qgis.PyQt.QtWidgets import (
 
 from .compat import BTN_CLOSE, BTN_ROLE_ACCEPT, BTN_ROLE_ACTION, HORIZONTAL, MSGBOX_NO, MSGBOX_YES
 from . import central
+from .central_widgets import ConnectionBar
 
 
 class CentralPublishDialog(QDialog):
@@ -43,25 +44,10 @@ class CentralPublishDialog(QDialog):
         self._trench.setPlaceholderText("trench code as registered centrally, e.g. T23")
         form.addRow("Trench:", self._trench)
 
-        row = QHBoxLayout()
-        self._conn = QComboBox()
-        names = central.list_connections()
-        self._conn.addItems(names)
-        saved = central.get_connection_name()
-        if saved in names:
-            self._conn.setCurrentText(saved)
-        row.addWidget(self._conn, 1)
-        btn_test = QPushButton("Test")
-        btn_test.clicked.connect(self._on_test)
-        row.addWidget(btn_test)
-        form.addRow("PostgreSQL connection:", row)
         layout.addLayout(form)
-
-        if not names:
-            hint = QLabel("No PostgreSQL connection saved in QGIS: create one in "
-                          "Data Source Manager → PostgreSQL, then reopen this dialog.")
-            hint.setWordWrap(True)
-            layout.addWidget(hint)
+        self._bar = ConnectionBar(self._iface, self)
+        self._bar.changed.connect(self._update_enabled)
+        layout.addWidget(self._bar)
 
         self._state = QLabel("")
         self._state.setWordWrap(True)
@@ -79,8 +65,14 @@ class CentralPublishDialog(QDialog):
         self._btn_publish.clicked.connect(self._on_publish)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._update_enabled()
+
+    def _update_enabled(self):
+        if not hasattr(self, "_btn_check"):
+            return
+        ok = bool(self._gpkg and self._bar.connection())
         for b in (self._btn_check, self._btn_publish):
-            b.setEnabled(bool(self._gpkg and names))
+            b.setEnabled(ok)
 
     # ------------------------------------------------------------------
 
@@ -104,7 +96,10 @@ class CentralPublishDialog(QDialog):
 
     def _params(self):
         trench = self._trench.text().strip()
-        conn = self._conn.currentText()
+        conn = self._bar.connection()
+        if not conn:
+            QMessageBox.warning(self, "Connection", "Choose the PostgreSQL connection in Settings → Central repository.")
+            return None
         if not trench:
             QMessageBox.warning(self, "Input required", "Please enter the trench code.")
             return None
@@ -118,30 +113,6 @@ class CentralPublishDialog(QDialog):
                     and lyr.isEditable() and lyr.isModified()):
                 out.append(lyr.name())
         return out
-
-    def _on_test(self):
-        conn = self._conn.currentText()
-        try:
-            v = central.central_schema_version(conn)
-        except central.CentralError as e:
-            QMessageBox.warning(self, "Connection", str(e))
-            return
-        central.set_connection_name(conn)
-        local = None
-        if self._gpkg:
-            from .deploy import read_setting
-            local = read_setting(self._gpkg, "template_version")
-        from . import git_manager
-        meta = central.central_meta(conn)
-        commit = ""
-        if meta.get("template_commit"):
-            commit = "\nCentral template commit: %s (yours: %s)" % (
-                meta["template_commit"], git_manager.get_head_hash() or "unknown")
-        QMessageBox.information(
-            self, "Connection",
-            "Connected. Central schema version: %s\nThis GeoPackage: %s%s%s" % (
-                v, local or "unknown", commit,
-                "" if v == local else "\n\nThey differ: run Sync from template first."))
 
     def _on_check(self):
         p = self._params()
@@ -178,7 +149,6 @@ class CentralPublishDialog(QDialog):
                 self, "Unsaved edits",
                 "Save or discard the edits first in: %s" % ", ".join(edits))
             return
-        central.set_connection_name(conn)
         self._log.clear()
         self._say("Publishing %s …" % trench)
         self._btn_publish.setEnabled(False)
@@ -188,10 +158,19 @@ class CentralPublishDialog(QDialog):
             self._btn_publish.setEnabled(True)
             self._refresh_state()
 
-    def _publish(self, trench, conn, force):
+    def _publish(self, trench, conn, force, new_server=False):
         try:
-            res = central.publish_trench(self._gpkg, trench, conn, force=force)
+            res = central.publish_trench(self._gpkg, trench, conn, force=force,
+                                         accept_new_server=new_server)
         except central.CentralError as e:
+            if e.code == "ATU_OTHER_SERVER" and not new_server:
+                ans = QMessageBox.question(
+                    self, "Different server?", "%s\n\nPublish to the new server?" % e,
+                    MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)
+                if ans == MSGBOX_YES:
+                    return self._publish(trench, conn, force, True)
+                self._say("Cancelled: %s" % e)
+                return
             if e.code == "ATU_REVISION_CONFLICT" and not force:
                 ans = QMessageBox.question(
                     self, "Publish anyway?",
@@ -200,7 +179,7 @@ class CentralPublishDialog(QDialog):
                     MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)
                 if ans == MSGBOX_YES:
                     self._say("Publishing anyway …")
-                    return self._publish(trench, conn, True)
+                    return self._publish(trench, conn, True, new_server)
                 self._say("Cancelled: %s" % e)
                 return
             if e.code == "ATU_PRECHECK":
