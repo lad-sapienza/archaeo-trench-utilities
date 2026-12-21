@@ -48,6 +48,16 @@ else:
     BTN_NO     = QDialogButtonBox.No      # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
+# QDialogButtonBox.ButtonRole (custom buttons)
+# ---------------------------------------------------------------------------
+if _QT6:
+    BTN_ROLE_ACTION = QDialogButtonBox.ButtonRole.ActionRole
+    BTN_ROLE_ACCEPT = QDialogButtonBox.ButtonRole.AcceptRole
+else:
+    BTN_ROLE_ACTION = QDialogButtonBox.ActionRole   # type: ignore[attr-defined]
+    BTN_ROLE_ACCEPT = QDialogButtonBox.AcceptRole   # type: ignore[attr-defined]
+
+# ---------------------------------------------------------------------------
 # QMessageBox.StandardButton — distinct enum from QDialogButtonBox in Qt6
 # ---------------------------------------------------------------------------
 if _QT6:

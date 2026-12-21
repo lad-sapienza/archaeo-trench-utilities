@@ -21,6 +21,7 @@ class ArchaeoTrenchPlugin:
         self._menu: QMenu | None = None
         self._toolbar = None
         self._sb_menu: QMenu | None = None
+        self._central_menu: QMenu | None = None
         self._quota_manager = None
         self._cb_dock = None
         self._cb_action: QAction | None = None
@@ -101,6 +102,26 @@ class ArchaeoTrenchPlugin:
             "brand-git",
         )
 
+        # Central repository (PostGIS synchronisation point)
+        self._central_menu = QMenu("Central repository", self._iface.mainWindow())
+        self._central_menu.setIcon(themed_icon("cloud-upload"))
+        self._menu.addMenu(self._central_menu)
+        act_prepare = QAction(themed_icon("cloud-upload"), "Prepare trench…", self._iface.mainWindow())
+        act_prepare.setToolTip("Add uuid/trench columns and fill them in an existing trench GeoPackage")
+        act_prepare.triggered.connect(self.run_central_prepare)
+        self._central_menu.addAction(act_prepare)
+        self._actions.append(act_prepare)
+        act_publish = QAction(themed_icon("cloud-upload"), "Publish trench…", self._iface.mainWindow())
+        act_publish.setToolTip("Send this trench's GeoPackage to the central PostGIS repository")
+        act_publish.triggered.connect(self.run_central_publish)
+        self._central_menu.addAction(act_publish)
+        self._actions.append(act_publish)
+        act_download = QAction(themed_icon("cloud-download"), "Download trench…", self._iface.mainWindow())
+        act_download.setToolTip("Replace this trench's features with the central PostGIS copy (backup first)")
+        act_download.triggered.connect(self.run_central_download)
+        self._central_menu.addAction(act_download)
+        self._actions.append(act_download)
+
         # Section Builder submenu — independent of the ATU template system
         self._menu.addSeparator()
         self._toolbar.addSeparator()
@@ -179,6 +200,7 @@ class ArchaeoTrenchPlugin:
             self._iface.pluginMenu().removeAction(self._menu.menuAction())
             self._menu = None
         self._sb_menu = None
+        self._central_menu = None
         self._actions.clear()
         self._template_actions.clear()
 
@@ -244,6 +266,18 @@ class ArchaeoTrenchPlugin:
         from .dialog_publish import PublishDialog
         exec_dialog(PublishDialog(self._iface.mainWindow()))
         self._update_actions_state()   # re-enable actions if setup just completed
+
+    def run_central_prepare(self):
+        from .dialog_central_prepare import CentralPrepareDialog
+        exec_dialog(CentralPrepareDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_publish(self):
+        from .dialog_central_publish import CentralPublishDialog
+        exec_dialog(CentralPublishDialog(self._iface, self._iface.mainWindow()))
+
+    def run_central_download(self):
+        from .dialog_central_download import CentralDownloadDialog
+        exec_dialog(CentralDownloadDialog(self._iface, self._iface.mainWindow()))
 
     # ------------------------------------------------------------------
     # Section Builder runners

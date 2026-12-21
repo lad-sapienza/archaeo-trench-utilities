@@ -35,6 +35,9 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 | **Sync from template…** | Add missing fields and refresh styles from the template |
 | **Save schema to template…** | Export the current schema and styles back to the template |
 | **Template repository…** | Download, update, or publish the shared template via git / ZIP |
+| **Central repository → Prepare trench…** | *Prototype.* Add and fill `uuid`/`trench` in an existing trench GeoPackage (backup first, safe to repeat) |
+| **Central repository → Download trench…** | *Prototype.* Replace the local features with the central copy (refuses if there are unpublished local changes; backup first) |
+| **Central repository → Publish trench…** | *Prototype.* Send the trench GeoPackage to the central PostGIS (see [Central repository](#central-repository-prototype)) |
 | **Section Builder →** | Submenu: New section, Manage DEMs, Generate section, Populate elevation labels (see [Section Builder](#section-builder)) |
 
 ---
@@ -173,6 +176,21 @@ Manages the `~/.archaeotrench/` template directory and its connection to a share
 - If a separate fork URL is set, changes are pushed to the fork remote and a browser tab opens the GitHub compare page to start a pull request.
 
 URL fields auto-save on focus-out — no explicit "Save" button needed.
+
+---
+
+## Central repository (prototype)
+
+The plugin always edits the local GeoPackage; a central PostGIS (schema `gis`, [`sql/gis_schema.sql`](sql/gis_schema.sql)) is only the synchronisation point. **Publish trench…** replaces the trench's slice centrally in one transaction.
+
+1. In QGIS save a PostgreSQL connection (Data Source Manager → PostgreSQL); credentials stay in QGIS. Pick it in the dialog (**Test** compares the central schema version with the GeoPackage's `template_version`).
+2. **Check** runs the local pre-checks and lists, per feature, what the database would refuse: invalid or multipart geometry, missing/duplicate `uuid`, empty context, `trench` different from the one being published. **Publish** is blocked until the list is empty.
+3. The GeoPackage needs `uuid` (all five layers) and `trench` (all but `limits`, which already had it) — new trenches get them from the template (version 2026-12-20: the form defaults are `uuid()` and `@at_trench`, the latter a project variable set at deploy). Older GeoPackages: run **Prepare trench…** (it makes a `*.bak.gpkg`, adds the columns, gives every feature a unique uuid, sets the trench code everywhere, and leaves geometries and the spatial index untouched), then save the project and run **Sync from template**. The trench must exist in `gis.trenches`, and `gis.meta.schema_version` must equal the template version. Publishing writes `central_trench`, `base_revision`, `base_fingerprint` and `last_publish_at` to `aTrench_settings`.
+4. A copy based on an older central revision is refused (`Publish anyway` overwrites, after confirmation); a publication with no changes creates no new revision.
+
+5. **Download trench…** is the mirror image: it reads the trench with `gis.download_trench` (read only) and applies it as a diff by `uuid` in one SQLite transaction — unchanged features are not touched (fids stay), changed ones updated, new ones inserted, features no longer central deleted; the spatial indexes are kept consistent. It refuses when the GeoPackage has unpublished local changes (its fingerprint differs from `base_fingerprint`; a freshly deployed empty GeoPackage counts as clean) unless you confirm *Download anyway*; a `*.bak.gpkg` backup (SQLite backup API, safe with WAL) is made before writing, and nothing is written when the revision is already the one you have. Layers must not be in edit mode. A GeoPackage still missing `uuid`/`trench` asks for **Prepare trench…**; missing attribute columns ask for **Sync from template**. Afterwards `base_revision`, `base_fingerprint` and `last_download_at` are updated.
+
+Not done yet: locks, row-level security, history, BraDypUS views.
 
 ---
 
@@ -335,10 +353,18 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `sb_project.py` | Section Builder: section init, `sb_*` table creation, DEM widget configuration |
 | `sb_generate.py` | Section Builder: DEM sampling along annotations, lin_x calculation, `sb_section_ln` output |
 | `sb_elevations.py` | Section Builder: elevation label population by closest-segment search on `sb_section_ln` |
+| `central.py` | Central repository: saved-connection setting, one-call publish through `executeSql`, error mapping |
+| `central_payload.py` | Central repository: GeoPackage → canonical payload and fingerprint (stdlib only) |
+| `central_precheck.py` | Central repository: local pre-checks before publishing |
+| `central_apply.py` | Central repository: diff-by-uuid write of a downloaded trench into the GeoPackage (one transaction, working R-tree functions) |
+| `central_migrate.py` | Central repository: prepare an existing GeoPackage (uuid/trench columns, backup, restore on failure) |
+| `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` | Prepare, Publish and Download trench dialogs |
 | `icons.py` | Theme-aware Tabler icon loading (palette-based SVG recolouring) |
 | `compat.py` | Qt5 / Qt6 / QGIS 3 / QGIS 4 compatibility shims |
 
 Each `sb_*`/feature module has a matching `dialog_*.py` with its UI.
+
+`tests/test_central_precheck.py`, `tests/test_central_migrate.py`, `tests/test_central_publish.py` and `tests/test_central_download.py` (the last two need Docker) cover the central repository; `tests/proto_central.py` is the QGIS-free server-side check with timings.
 
 `tests/test_context_browser.py` drives the context browser in a headless QGIS (see its docstring for how to run it).
 
