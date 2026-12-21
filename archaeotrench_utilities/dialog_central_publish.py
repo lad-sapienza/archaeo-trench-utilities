@@ -130,7 +130,12 @@ class CentralPublishDialog(QDialog):
                 self._say("Note: the trench is %s." % central.lock_text(status["lock"]))
         except central.CentralError as e:
             self._say("Central checks skipped: %s" % e)
-        problems = central_precheck.check_geopackage(self._gpkg, trench, pattern)
+        foreign = {}
+        try:
+            foreign = central.context_conflicts(trench, central_precheck.local_contexts(self._gpkg), conn)
+        except central.CentralError as e:
+            self._say("Context numbers on the server not checked: %s" % e)
+        problems = central_precheck.check_geopackage(self._gpkg, trench, pattern, foreign)
         if problems:
             self._say("%d problem(s) — fix them, then check again:" % len(problems))
             for line in central_precheck.format_problems(problems, 200):

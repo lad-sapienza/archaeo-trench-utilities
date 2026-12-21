@@ -64,7 +64,7 @@ _FORBIDDEN = re.compile(
 
 # write targets that must be gis-qualified (or the temporary staging table)
 _TARGET = re.compile(
-    r"\b(?<!ON )(?<!DO )(?<!FOR )(?P<verb>INSERT\s+INTO|UPDATE|DELETE\s+FROM|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|"
+    r"\b(?<!ON )(?<!DO )(?<!FOR )(?<!OR )(?P<verb>INSERT\s+INTO|UPDATE|DELETE\s+FROM|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?|"
     r"CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?|"
     r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION|CREATE\s+(?:OR\s+REPLACE\s+)?VIEW|"
     r"CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+IF\s+NOT\s+EXISTS)?\s+\S+\s+ON|"

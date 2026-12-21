@@ -24,6 +24,7 @@ EMPTY_CONTEXT = "empty_context"
 FOREIGN_TRENCH = "foreign_trench"
 MISSING_TABLE = "missing_table"
 CONTEXT_PATTERN = "context_pattern"
+CONTEXT_OTHER_TRENCH = "context_other_trench"
 
 
 def _validity_reason(geom):
@@ -39,11 +40,29 @@ def _validity_reason(geom):
     return ""
 
 
-def check_geopackage(gpkg_path, trench, ctx_pattern=None):
+def local_contexts(gpkg_path):
+    """Distinct non-empty context numbers of the GeoPackage (contexts, detail, elev_change, elevations)."""
+    from qgis.core import QgsVectorLayer, NULL
+    out = set()
+    for table in CONTEXT_REQUIRED:
+        layer = QgsVectorLayer("%s|layername=%s" % (gpkg_path, table), table, "ogr")
+        if not layer.isValid() or layer.fields().indexOf("context") < 0:
+            continue
+        for feat in layer.getFeatures():
+            v = feat["context"]
+            if v not in (None, NULL) and str(v).strip():
+                out.add(str(v).strip())
+    return out
+
+
+def check_geopackage(gpkg_path, trench, ctx_pattern=None, foreign_contexts=None):
     """Return a list of problems: dicts {table, fid, context, code, detail}.
 
     `ctx_pattern` (the trench's central regex, matched in full) adds a
     CONTEXT_PATTERN problem for every context that does not follow it.
+
+    `foreign_contexts` ({context: other trench}, from the server) adds a
+    CONTEXT_OTHER_TRENCH problem for every row whose number belongs to another trench.
 
     An empty list means the GeoPackage can be sent. Reads the file through the
     QGIS OGR provider and never keeps layer references.
@@ -89,6 +108,8 @@ def check_geopackage(gpkg_path, trench, ctx_pattern=None):
                 add(table, fid, ctx, EMPTY_CONTEXT)
             elif pattern and table in CONTEXT_REQUIRED and not pattern.fullmatch(ctx):
                 add(table, fid, ctx, CONTEXT_PATTERN, "expected %s" % ctx_pattern)
+            elif foreign_contexts and table in CONTEXT_REQUIRED and ctx in foreign_contexts:
+                add(table, fid, ctx, CONTEXT_OTHER_TRENCH, "belongs to trench %s" % foreign_contexts[ctx])
 
             if "trench" in names:
                 tr = feat["trench"]
@@ -115,6 +136,7 @@ def format_problems(problems, limit=50):
         DUPLICATE_UUID: "duplicate uuid", EMPTY_CONTEXT: "empty context",
         FOREIGN_TRENCH: "belongs to another trench", MISSING_TABLE: "layer missing",
         CONTEXT_PATTERN: "context number does not follow the trench numbering",
+        CONTEXT_OTHER_TRENCH: "context number already used in another trench",
     }
     lines = []
     for p in problems[:limit]:
