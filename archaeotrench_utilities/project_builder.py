@@ -81,7 +81,7 @@ def build_project(
 
     # ---- Gen group ----
     gen_group = root.addGroup("Gen")
-    for table_name in _GEN_LAYERS:
+    for table_name in _gen_layers(gpkg_path):
         layer = _make_layer(gpkg_path, table_name, table_name)
         project.addMapLayer(layer, False)
         gen_group.addLayer(layer)
@@ -97,6 +97,19 @@ def build_project(
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+def _gen_layers(gpkg_path: Path) -> list:
+    """Tables to show in the Gen group: the plan layers present in the GeoPackage,
+    or every layer of it when it is not a plan (e.g. a section template)."""
+    from osgeo import ogr
+    ds = ogr.Open(str(gpkg_path))
+    try:
+        present = [ds.GetLayer(i).GetName() for i in range(ds.GetLayerCount())]
+    finally:
+        ds = None
+    plan = [t for t in _GEN_LAYERS if t in present]
+    return plan or present
+
 
 def _make_layer(gpkg_path: Path, table_name: str, display_name: str) -> QgsVectorLayer:
     source = f"{gpkg_path}|layername={table_name}"

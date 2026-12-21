@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 
 from . import central_payload as cp
-from .central_payload import TABLE_ORDER, TABLES
+from .central_payload import PLAN_SPEC
 
 
 class ApplyError(Exception):
@@ -41,17 +41,17 @@ def connect(path):
     return con
 
 
-def missing_columns(gpkg_path) -> list[str]:
-    """'table.column' entries that must exist locally (uuid, trench) but do not."""
+def missing_columns(gpkg_path, spec=PLAN_SPEC, id_columns=("trench",)) -> list[str]:
+    """'table.column' entries that must exist locally (uuid, identity, attributes) but do not."""
     con = sqlite3.connect("file:%s?mode=ro" % gpkg_path, uri=True)
     try:
         out = []
-        for t in TABLE_ORDER:
+        for _, t, attrs in spec:
             cols = {r[1] for r in con.execute('PRAGMA table_info("%s")' % t)}
             if not cols:
                 out.append("%s (table)" % t)
                 continue
-            for c in ("uuid", "trench") + tuple(TABLES[t]):
+            for c in ("uuid",) + tuple(id_columns) + tuple(attrs):
                 if c not in cols:
                     out.append("%s.%s" % (t, c))
         return out
@@ -59,31 +59,36 @@ def missing_columns(gpkg_path) -> list[str]:
         con.close()
 
 
-def apply_download(gpkg_path, trench, remote: dict, local_tables: dict) -> dict:
-    """Make the five tables equal to `remote` ({table: [row, …]} with hex WKB).
+def apply_download(gpkg_path, trench, remote: dict, local_tables: dict,
+                   spec=PLAN_SPEC, identity: dict | None = None) -> dict:
+    """Make the tables of `spec` equal to `remote` ({central table: [row, …]} with hex WKB).
 
-    `local_tables` is cp.read_trench() output (used to skip unchanged rows).
-    Returns {table: {"inserted", "updated", "deleted"}}.
+    `local_tables` is cp.read_features() output (used to skip unchanged rows).
+    `identity` is written in every row besides the attributes: {"trench": …} for a
+    trench (the default), {"trench": …, "section": …} for a section.
+    Returns {central table: {"inserted", "updated", "deleted"}}.
     """
+    identity = identity or {"trench": trench}
+    id_cols = list(identity)
+    id_vals = [identity[c] for c in id_cols]
     counts = {}
     con = connect(gpkg_path)
     try:
         con.execute("BEGIN IMMEDIATE")
-        for t in TABLE_ORDER:
+        for central, t, attrs in spec:
             gcol, srs = con.execute(
                 "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
                 (t,)).fetchone()
-            attrs = TABLES[t]
             local_fid = {}
             for fid, uid in con.execute('SELECT fid, uuid FROM "%s"' % t):
                 if not uid:
                     raise ApplyError("%s has features without uuid: run Prepare trench first" % t)
                 local_fid[str(uid).lower()] = fid
-            local_rows = {r["uuid"]: r for r in local_tables.get(t, [])}
+            local_rows = {r["uuid"]: r for r in local_tables.get(central, [])}
 
             ins = upd = 0
             seen = set()
-            for row in remote[t]:
+            for row in remote[central]:
                 uid = str(row["uuid"]).lower()
                 if uid in seen:
                     raise ApplyError("duplicate uuid %s in %s from the server" % (uid, t))
@@ -98,15 +103,15 @@ def apply_download(gpkg_path, trench, remote: dict, local_tables: dict) -> dict:
                 blob = cp.wkb_to_gpkg_blob(bytes.fromhex(row["geom"]), srs)
                 vals = [row.get(a) for a in attrs]
                 if uid in local_fid:
-                    sets = ", ".join(['"%s" = ?' % c for c in [gcol, "trench"] + list(attrs)])
+                    sets = ", ".join(['"%s" = ?' % c for c in [gcol] + id_cols + list(attrs)])
                     con.execute('UPDATE "%s" SET %s WHERE fid = ?' % (t, sets),
-                                [blob, trench] + vals + [local_fid[uid]])
+                                [blob] + id_vals + vals + [local_fid[uid]])
                     upd += 1
                 else:
-                    cols = ["uuid", gcol, "trench"] + list(attrs)
+                    cols = ["uuid", gcol] + id_cols + list(attrs)
                     con.execute('INSERT INTO "%s" (%s) VALUES (%s)' % (
                         t, ", ".join('"%s"' % c for c in cols), ", ".join("?" * len(cols))),
-                        [uid, blob, trench] + vals)
+                        [uid, blob] + id_vals + vals)
                     ins += 1
 
             dele = 0
@@ -114,7 +119,7 @@ def apply_download(gpkg_path, trench, remote: dict, local_tables: dict) -> dict:
                 if uid not in seen:
                     con.execute('DELETE FROM "%s" WHERE fid = ?' % t, (fid,))
                     dele += 1
-            counts[t] = {"inserted": ins, "updated": upd, "deleted": dele}
+            counts[central] = {"inserted": ins, "updated": upd, "deleted": dele}
         con.execute("COMMIT")
     except Exception:
         try:

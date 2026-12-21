@@ -170,14 +170,18 @@ Serve per partire da una versione condivisa o per aggiornarti.
 
 Per produrre una sezione "spiegata" (srotolata su un piano) a partire dai profili del terreno, in breve:
 
-1. **Section Builder → New section…**
+Una trench (che può essere anche una tomba o un sito) ha una pianta e **tante sezioni quante ne servono**, tutte nello stesso progetto QGIS.
+
+1. **Section Builder → New section…**: dai un nome alla sezione (per esempio `E`, `N`, `A-A'`). Il nome è libero ma identifica la sezione all'interno della trench: due sezioni non possono chiamarsi uguali (maiuscole e minuscole contano come lo stesso nome) e non può contenere `\ / : * ? " < > |`.
 2. Disegna la linea di profilo sulla pianta.
-3. **Manage DEMs…**: scegli le superfici da campionare (per esempio terreno attuale e fondo di scavo).
+3. **Manage DEMs…**: scegli le superfici da campionare (per esempio terreno attuale e fondo di scavo). La scelta vale per la sezione indicata in cima al dialogo.
 4. Disegna le annotazioni per dare un nome ai tratti; segna con `exclude = 1` i tratti di raccordo.
 5. **Generate section…** costruisce i profili.
 6. **Populate elevation labels…** scrive le quote vicino ai profili.
 
-Il Section Builder è indipendente da tutto il resto: funziona su qualunque progetto QGIS. I dettagli sono nella parte tecnica.
+Ogni sezione ha un **GeoPackage tutto suo**, nella cartella `sections/` della trench (`sections/T23-E.gpkg`), e un gruppo `Section — E` nel progetto. Tutti i comandi del Section Builder chiedono su quale sezione lavorare e propongono quella del livello attivo. Per aggiungere una seconda sezione basta ripetere **New section…**.
+
+Fuori da un progetto trench il Section Builder funziona come prima, su qualunque progetto QGIS. I dettagli sono nella parte tecnica.
 
 ---
 
@@ -246,7 +250,7 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 | **Central repository → Download trench…** | Replace the local features with the central copy (refuses if there are unpublished local changes; backup first) |
 | **Central repository → Set up repository…** | Administrator: install or update the central schema on the server through the chosen connection, register trenches (code, site, numbering) |
 | **Central repository → Publish trench…** | Check and send the trench GeoPackage to the central PostGIS (see [Central repository](#central-repository), a prototype) |
-| **Section Builder →** | Submenu: New section, Manage DEMs, Generate section, Populate elevation labels (see [Section Builder](#section-builder)) |
+| **Section Builder →** | Submenu: New section (adds a section to the trench), Manage DEMs, Generate section, Populate elevation labels, Create offset polygon (see [Section Builder](#section-builder)) |
 
 ---
 
@@ -269,7 +273,8 @@ A central panel with two sections:
 
 | Field | Notes |
 |---|---|
-| `project_type` | `plan` or `section` — drives template selection everywhere |
+| `project_type` | `plan` (the trench) or `section` (one section of a trench) — drives template selection everywhere |
+| `section` | Section GeoPackages only: the section name. `trench_name` then holds the parent trench |
 | `trench_name` | Human-readable project identifier |
 | `operator` | Person responsible for the project |
 | `deploy_date` | Date the project was first created or adopted |
@@ -351,6 +356,8 @@ Brings an existing trench project up to date with the current template without t
 
 The dialog lists every layer with its pending field additions and the QML file that will be applied, so the user can review before committing.
 
+**Sections**: the project can hold the trench plan and several section GeoPackages. Each layer is checked against the template of *its own* GeoPackage (`project_type` plan or section), section layers are marked “(section)”, and each one offers the QMLs of the section template. Added columns and the new `template_version` are written into the section's own GeoPackage, and the identity defaults (`uuid`/`trench`/`section`) are set again after the style reload. *Save schema to template* still handles only the trench plan.
+
 ### Save schema to template
 
 Exports the current project's schema and styles back to the template:
@@ -392,6 +399,7 @@ URL fields auto-save on focus-out — no explicit "Save" button needed.
 - **Primary keys are UUIDs generated on the client** (field `uuid`, filled by a form default), so features keep their identity across publish/download.
 - Validation is done by the database (constraints, triggers, the `publish_trench` function) and mirrored by a local **pre-check** that finds the same problems without network.
 - Transport: the QGIS PostgreSQL provider (`QgsProviderRegistry…providerMetadata('postgres').createConnection(name).executeSql()`), using a connection saved in QGIS — credentials stay in QGIS' auth manager and are never read by the plugin. No `psycopg2`. The connection is chosen **once, in Settings → Central repository** (name stored per user in `~/.archaeotrench/config.json`, key `central_connection`); Publish, Download and Status only show it and use it. The Settings *Test* reports the server (`host:port/dbname`), the role, the central schema version and template commit versus the local ones, and whether the project's trench is registered; *New connection…* opens QGIS' PostgreSQL connection manager. Error messages are scrubbed of `password=…`.
+- **Sections are units of their own**, keyed by `(trench, section)`, with their own revision, fingerprint and soft lock: see [Sections in the central repository](#sections-in-the-central-repository).
 - Out of scope: Mergin/QFieldCloud, GeoFace MapLibre styles, orthophotos.
 
 ### Server setup
@@ -515,8 +523,23 @@ Layers must not be in edit mode; after the write the dialog reloads them.
 | `ATU_CONTEXT_OTHER_TRENCH` | publish (trigger) | context, table, the trench that owns the number |
 | `ATU_MISSING_UUID`, `ATU_DUPLICATE_UUID`, `ATU_UUID_OTHER_TRENCH`, `ATU_PAYLOAD_INCOMPLETE` | publish | integrity problems (normally caught by the pre-check) |
 | `ATU_LOCKED` | take/release | holder and since when |
+| `ATU_SECTION_REVISION_CONFLICT`, `ATU_SECTION_LOCKED`, `ATU_SECTION_NOT_PUBLISHED`, `ATU_UUID_OTHER_SECTION` | section publish / lock / download | the section counterparts of the codes above |
+| `ATU_SECTION_NAME`, `ATU_SECTION_NAME_CLASH`, `ATU_SECTION_PATTERN` | section publish / lock | invalid name, same name ignoring case as an existing section, name outside the trench's `sec_pattern` |
 | client-side: `ATU_PRECHECK`, `ATU_LOCAL_DIRTY`, `ATU_NOT_PREPARED` | plugin | problems list / unpublished changes / missing columns |
 | client-side: `ATU_NO_CONNECTION`, `ATU_OTHER_SERVER` | plugin | no connection chosen in Settings / the connection points to another server than the one last used by this GeoPackage |
+
+### Sections in the central repository
+
+A section ([Sections of a trench](#sections-of-a-trench)) is published and downloaded **independently of the trench plan**: key `(trench, section)`, own revision, fingerprint and soft lock. Several people can work on different sections of the same trench; only the same section needs the revision guard.
+
+- **Tables**: `gis.sections` (PK `(trench, section)`, FK on `gis.trenches` with `ON UPDATE CASCADE`, unique per trench ignoring case), `gis.section_revisions`, `gis.section_locks`, and one feature table per section layer: `sec_contexts`, `sec_detail`, `sec_limits`, `sb_section_line`, `sb_annotations`, `sb_section_ln`, `sb_section_elevations`, `sb_section_plg`. The three that would clash with the plan tables get a `sec_` prefix. Every row has `uuid`, `trench`, `section`. Publications share `gis.publications` (column `section`; NULL = a trench).
+- **Coordinate spaces**: `sb_section_line` and `sb_annotations` are plan coordinates (SRID 6870). The other six hold **local 2D coordinates** (x = distance along the section, y = elevation) and have **SRID 0**: they are not georeferenced and must never be mixed with the plan tables in spatial queries.
+- **Functions**: `gis.publish_section`, `gis.download_section`, `gis.section_status`, `gis.take_section`, `gis.release_section` (and the helper `gis.ensure_section`). Same guarantees as the trench ones: one call, one transaction, upsert by uuid, deletion of what is gone, revision guard, `p_force`, the lock never blocks.
+- **Registration**: a section is registered by its first publish or lock; its **trench must already be registered** (`ATU_UNKNOWN_TRENCH`). The name is checked on the server as in the plugin (1–30 characters, none of `\ / : * ? " < > |`, no trailing dot, unique per trench ignoring case); a trench may define a POSIX `sec_pattern` for new section names (`central_admin.register_trench(…, sec_pattern=…)`; `None` leaves it unchanged, `""` clears it).
+- **Versions**: sections follow the *section* template: `gis.meta.section_schema_version` must equal the section GeoPackage's `template_version` (written by *Set up repository…* from `types/section`). The plan keeps `schema_version`.
+- **No context numbers**: section features take no part in `gis.context_owner`; `context` in a section is only a label.
+- **Client**: `central_section.py` — `section_status`, `take_section`, `release_section`, `prepare_section` (fills blank `uuid`/`trench`/`section`, safe to repeat; publish does it first), `local_state`, `publish_section`, `download_section`. The local pre-check is `central_precheck.check_section` (missing/duplicate uuid, rows of another trench or section, empty/multipart/invalid geometry). **Dialogs**: *Publish*, *Download* and *Status and lock* start with a **“Publish / Download / Unit” selector** listing the trench plan and every section of the project (the section of the active layer is preselected); choosing a section switches the dialog to the section functions (trench read-only, taken from the section's settings). *Prepare trench* is not needed for sections (publish fills blank identity itself). *Set up repository…* shows, for each trench, how many sections it has and its section-name pattern, and the *Register trench* form has a *Section names* field (needs script revision 5).
+- Renaming a section or a trench is a server operation (`UPDATE gis.sections SET section = …` cascades to every table); the client has no command for it.
 
 ### Measured size and speed
 
@@ -524,25 +547,27 @@ On a local PostGIS (Docker), through the real QGIS `executeSql` path: 1,000 feat
 
 ### Not done yet
 
-Row-level security and per-trench membership, history of revisions, BraDypUS views (and the QA views that depend on them), read-only download of a whole site, progress indicator and timeout, a test in a real (non-offscreen) QGIS window and on QGIS 3.x / Qt5.
+*Save schema to template* for section GeoPackages, a list of the sections of a trench on the server (only their count is shown), a client command to rename a section, row-level security and per-trench membership, history of revisions, BraDypUS views (and the QA views that depend on them), read-only download of a whole site, progress indicator and timeout, a test in a real (non-offscreen) QGIS window and on QGIS 3.x / Qt5.
 
 ---
 
 ## Section Builder
 
-Automates the mechanical steps of producing an **unfolded archaeological section** from DEM-sampled elevation profiles, leaving only interpretive decisions to the user. It is fully independent of the template system: it works on any QGIS project, whether deployed by the plugin or not.
+Automates the mechanical steps of producing an **unfolded archaeological section** from DEM-sampled elevation profiles, leaving only interpretive decisions to the user. In a trench project every section is a GeoPackage of its own created from the `section` template; outside one it works on any QGIS project, whether deployed by the plugin or not (see [Sections of a trench](#sections-of-a-trench)).
 
 ### Concept
 
 A section is built from a **profile polyline** (`sb_section_line`) drawn in plan view. The polyline may zig-zag to follow structures that do not align on a single axis. The plugin samples **all registered DEMs** at every point along the section line and produces one profile linestring per DEM per interpretive stretch. The user draws **annotation linestrings** (`sb_annotations`) to label stretches (`part`) and to mark jog segments (`exclude = 1`); annotations do not control which DEM is sampled. The section is **unfolded** onto a single vertical plane: the X axis (`lin_x`) is the cumulative distance along the section line excluding jog segments, the Y axis (`elev`) is the elevation.
 
-Section-space coordinates are **local 2D**, not georeferenced. The layers carry a nominal **projected CRS** (chosen at init time, defaulting to the project CRS) so that the section view and measure tools work in metres — a geographic CRS is rejected.
+Section-space coordinates are **local 2D**, not georeferenced. The layers carry a nominal **projected CRS** (EPSG:6870 in the template; chosen at init time in a standalone section, defaulting to the project CRS) so that the section view and measure tools work in metres — a geographic CRS is rejected.
 
 **Multi-stratum sections**: register all relevant DEMs (e.g. current ground surface, excavated layer) with **Manage DEMs…** and regenerate — the plugin samples all of them along the entire line, writing one linestring per DEM per stretch. The `dem_source` field on `sb_section_ln` records which DEM produced each linestring. To obtain a different subset, update the registered list and regenerate.
 
 ### Tables
 
-Tables are created in the project's `vectors.gpkg` if one is loaded, otherwise in a new `{section_name}.gpkg` next to the project file. Re-initialising a section drops and recreates its tables (after confirmation).
+In a trench project the tables come from the `section` template and live in the section's own GeoPackage, `sections/{trench}-{section}.gpkg` (empty at creation: nothing is dropped or recreated). In any other project they are created in `vectors.gpkg` if one is loaded, otherwise in a new `{section_name}.gpkg` next to the project file; re-initialising such a *standalone* section drops and recreates its tables (after confirmation).
+
+The section template also holds the drawing layers `contexts`, `detail` and `limits` (section space, styled by `types/section/styles`), shown in the same group.
 
 | Table | Geometry | Space | Description |
 |---|---|---|---|
@@ -554,14 +579,14 @@ Tables are created in the project's `vectors.gpkg` if one is loaded, otherwise i
 
 ### Workflow
 
-1. **New section…** — creates the `sb_*` tables and adds the layers to the current project in a `Section — {name}` group, with Plan and Section subgroups.
+1. **New section…** — in a trench project: asks only for the section name, creates its GeoPackage and adds the layers to the project in a `Section — {name}` group (Plan and Section subgroups; layers are named `… · {name}`). Elsewhere: creates the `sb_*` tables and asks for the nominal section CRS.
 2. **Draw the profile polyline** (user) — one feature per segment in `sb_section_line`. Segment order follows drawing order; the optional `id` field overrides it when needed — fill on every segment or on none.
-3. **Manage DEMs…** — select which raster layers to sample. All registered DEMs are sampled along the entire section line on every Generate run. The list is saved as project variable `sb_registered_dems`.
+3. **Manage DEMs…** — select which raster layers to sample. All registered DEMs are sampled along the entire section line on every Generate run. The list belongs to the chosen section (see below).
 4. **Draw annotations** (user) — draw linestrings in `sb_annotations` snapped to `sb_section_line`. Set `part` (interpretive label) for stretches you want to name. Mark jog segments (connections between unrelated stretches) with `exclude = 1` — these are skipped entirely and do not advance the section X axis.
 5. **Generate section…** — samples all registered DEMs at a configurable interval along the entire section line (skipping jog segments) and writes linestrings to `sb_section_ln`. `lin_x` is cumulative distance along the non-jog portion of the line. Named stretches carry their `part` label; unlabeled terrain produces segments with `part = NULL`. Nodata positions produce gaps.
 6. **Populate elevation labels…** — the user places points in `sb_section_elevations` near the profiles; the plugin fills their `elev` from the nearest point on `sb_section_ln` (closest-segment search in 2D section space). Existing values are manual overrides; writes are undoable in editing mode.
 
-Project variables (`sb_section_name`, `sb_registered_dems`, `sb_sample_interval`) persist the dialog choices per project.
+**Per-section settings** (`sb_registered_dems`, `sb_sample_interval`, `sb_offset_poly_offset`) are stored in the section's own `aTrench_settings`. The project variable of the same name keeps the last value used anywhere, and a section with no value of its own starts from it. Standalone sections keep these settings in project variables only. Features written by Section Builder (`sb_section_ln`, offset polygons) get `uuid`, `trench` and `section` filled in; the other layers of a section default them to the section's identity.
 
 ---
 
@@ -664,9 +689,21 @@ CRS: **EPSG:6870** (ETRS89 / Albania TM 2010)
 | Type | Description |
 |---|---|
 | `plan` | Top-down plan view |
-| `section` | Stratigraphic section / elevation view |
+| `section` | One section of a trench (its own GeoPackage, in the trench's `sections/` folder) |
 
 The type is written to `aTrench_settings` → `project_type` inside the GeoPackage at deploy time and drives all subsequent sync and export operations.
+
+---
+
+## Sections of a trench
+
+*Trench* is the name of the container unit throughout the plugin, but it may as well be a tomb, a site or any other excavation unit.
+
+A trench has one plan GeoPackage (`vectors.gpkg`, type `plan`) and any number of sections. **A section is its own GeoPackage**, created from the `section` template by *Section Builder → New section…* and stored as `sections/{trench}-{section}.gpkg`. It is linked to the trench through its `aTrench_settings` (`project_type = section`, `trench_name` = parent trench, `section` = name). Every table of a section carries `uuid`, `trench` and `section`.
+
+The section name is free text but it is a strong identifier — together with the trench it will be the key of the section in the central repository. It is therefore validated: 1–30 characters, none of `\ / : * ? " < > |`, no trailing dot, and unique within the trench ignoring case. The file name is derived from it (other characters become `_`).
+
+Layers of section GeoPackages are named `… · {section}` and styled from `types/section/styles`; style-set changes never apply plan styles to them. *Deploy new trench…* now always creates a plan; the *Central repository*, *Sync from template* and *Save schema to template* commands still work on `vectors.gpkg` only and do not touch sections yet.
 
 ---
 
@@ -695,13 +732,16 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `styles.py` | QML file resolution and application; style-set enumeration |
 | `quota.py` | DEM-based elevation auto-population; safe layer-ID pattern |
 | `git_manager.py` | Template directory resolution, ZIP download, git operations |
-| `sb_project.py` | Section Builder: section init, `sb_*` table creation, DEM widget configuration |
+| `sections.py` | Sections of a trench: naming rules, section GeoPackage creation, discovery in the project, per-section settings, identity defaults |
+| `sb_project.py` | Section Builder: adding a section to a trench, standalone init with `sb_*` table creation, DEM widget configuration |
+| `dialog_sb_common.py` | Section picker shared by the Section Builder dialogs |
 | `sb_generate.py` | Section Builder: DEM sampling along annotations, lin_x calculation, `sb_section_ln` output |
 | `sb_elevations.py` | Section Builder: elevation label population by closest-segment search on `sb_section_ln` |
 | `central.py` | Central repository: connection setting and server identity, `executeSql` transport, publish / download / status / lock, error mapping and messages |
 | `central_payload.py` | Central repository: GeoPackage → canonical payload and fingerprint (stdlib only) |
 | `central_precheck.py` | Central repository: local pre-checks before publishing (geometry, uuid, context, trench, numbering pattern) |
 | `central_apply.py` | Central repository: diff-by-uuid write of a downloaded trench into the GeoPackage (one transaction, working R-tree functions) |
+| `central_section.py` | Central repository: sections — status, soft lock, prepare, publish, download (client of `gis.publish_section` & co) |
 | `central_migrate.py` | Central repository: prepare an existing GeoPackage (uuid/trench columns, backup, restore on failure) |
 | `dialog_central_prepare.py` / `dialog_central_publish.py` / `dialog_central_download.py` / `dialog_central_status.py` | Prepare, Publish, Download and Status-and-lock dialogs |
 | `central_admin.py` / `dialog_central_admin.py` | Central repository: fixed scope (`gis` only, checked before sending), precondition checks, install/update from the bundled script, register trenches |
@@ -725,6 +765,8 @@ Run them with the Python that QGIS uses (in the QGIS Python console: `import sys
 | `tests/test_central_context_unique.py <gpkg> <workdir>` | Docker | context numbers unique across trenches: plain SQL refused, two simultaneous claims, back-fill, pre-check, release and move of a number, old server |
 | `tests/test_central_lock.py <gpkg> <workdir>` | Docker | site, numbering pattern (local and server), soft lock with two roles |
 | `tests/test_central_install.py <workdir>` | Docker | scope check, no PostGIS / no schema / no CREATE refused (nothing created, even for a superuser), bdus-ops-like role installs, BraDypUS-like table untouched, idempotent, update path, trench registration (needs no GeoPackage) |
+| `tests/test_central_section.py . <workdir>` | Docker | sections: publish, download, independence of sections, revision guard, locks with two roles, name rules (clash, pattern, invalid), template versions, server-side renames — builds its own fake template, needs no GeoPackage |
+| `tests/test_sections.py . <workdir>` | — | local sections: naming, section GeoPackages, groups and layers, per-section settings, Section Builder identity fields, dialogs' section picker, standalone mode |
 | `tests/proto_central.py <gpkg>` | Docker (QGIS-free) | server-side checks and scaling timings |
 | `tests/test_context_browser.py . <workdir>` | — | the Context browser (**currently stops at a pre-existing Qt6 error** in `setCheckState` with an integer) |
 

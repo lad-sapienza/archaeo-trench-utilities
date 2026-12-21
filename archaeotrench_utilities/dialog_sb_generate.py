@@ -8,7 +8,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .compat import BTN_OK, BTN_CANCEL, MSGBOX_YES, MSGBOX_NO, HORIZONTAL
-from .sb_project import PROJECT_VAR_SECTION_NAME
+from .dialog_sb_common import NO_SECTION_MESSAGE, SectionCombo
 
 PROJECT_VAR_INTERVAL = "sb_sample_interval"
 
@@ -19,18 +19,15 @@ class SbGenerateDialog(QDialog):
         self._iface = iface
         self.setWindowTitle("Section Builder — Generate section")
         self.setMinimumWidth(420)
-        self._section_name: str | None = None
         self._build_ui()
 
     def _build_ui(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-
         layout = QVBoxLayout(self)
-        scope = QgsExpressionContextUtils.projectScope(QgsProject.instance())
-        self._section_name = scope.variable(PROJECT_VAR_SECTION_NAME)
 
         form = QFormLayout()
-        form.addRow("Section:", QLabel(self._section_name or "— not initialised —"))
+        self._section_combo = SectionCombo(self._iface)
+        self._section_combo.currentIndexChanged.connect(self._load_interval)
+        form.addRow("Section:", self._section_combo)
 
         self._interval_spin = QDoubleSpinBox()
         self._interval_spin.setDecimals(3)
@@ -38,12 +35,7 @@ class SbGenerateDialog(QDialog):
         self._interval_spin.setSingleStep(0.01)
         self._interval_spin.setSuffix(" m")
         self._interval_spin.setValue(0.05)
-        saved = scope.variable(PROJECT_VAR_INTERVAL)
-        if saved:
-            try:
-                self._interval_spin.setValue(float(saved))
-            except (ValueError, TypeError):
-                pass
+        self._load_interval()
         form.addRow("Sampling interval:", self._interval_spin)
         layout.addLayout(form)
 
@@ -66,26 +58,25 @@ class SbGenerateDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _load_interval(self, *_):
+        """Show the sampling interval saved for the selected section."""
+        from . import sections
+        ref = self._section_combo.current_ref()
+        saved = sections.get_setting(ref, PROJECT_VAR_INTERVAL) if ref else None
+        if saved:
+            try:
+                self._interval_spin.setValue(float(saved))
+            except (ValueError, TypeError):
+                pass
+
     def _on_ok(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-        from . import sb_project, sb_generate
+        from . import sb_project, sb_generate, sections
 
-        if not self._section_name:
-            QMessageBox.warning(
-                self, "No section",
-                "No section is initialised in this project.\n"
-                "Run 'Section Builder → New section…' first."
-            )
+        ref = self._section_combo.current_ref()
+        if ref is None:
+            QMessageBox.warning(self, "No section", NO_SECTION_MESSAGE)
             return
-
-        gpkg_path = sb_project.get_section_gpkg(self._section_name)
-        if gpkg_path is None:
-            QMessageBox.critical(
-                self, "GeoPackage not found",
-                "Could not locate the section GeoPackage.\n"
-                "Run 'Section Builder → New section…' first."
-            )
-            return
+        gpkg_path = ref.gpkg
 
         try:
             has_existing = sb_generate.has_existing_sections(gpkg_path)
@@ -105,15 +96,14 @@ class SbGenerateDialog(QDialog):
 
         try:
             stats = sb_generate.generate_section(
-                gpkg_path, self._interval_spin.value()
+                gpkg_path, self._interval_spin.value(),
+                sb_project.registered_dems(ref),
             )
         except RuntimeError as exc:
             QMessageBox.critical(self, "Generation failed", str(exc))
             return
 
-        QgsExpressionContextUtils.setProjectVariable(
-            QgsProject.instance(), PROJECT_VAR_INTERVAL,
-            str(self._interval_spin.value()))
+        sections.set_setting(ref, PROJECT_VAR_INTERVAL, str(self._interval_spin.value()))
 
         lines = [
             f"  • {part or '(unclassified)'}"

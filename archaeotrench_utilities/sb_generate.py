@@ -42,6 +42,7 @@ from qgis.core import (
 )
 
 from .compat import raster_identify_format_value
+from . import sections
 from .sb_project import PROJECT_VAR_REGISTERED_DEMS
 
 
@@ -219,7 +220,8 @@ def has_existing_sections(gpkg_path: Path) -> bool:
     return layer.featureCount() > 0
 
 
-def generate_section(gpkg_path: Path, interval: float) -> dict:
+def generate_section(gpkg_path: Path, interval: float,
+                     registered_dems: list | None = None) -> dict:
     """Generate sb_section_ln by sampling all registered DEMs along sb_section_line.
 
     For each station along the section line:
@@ -251,12 +253,14 @@ def generate_section(gpkg_path: Path, interval: float) -> dict:
     merged_line = _merge_section_line(line_layer)
 
     # Registered DEMs (user-selected via Manage DEMs)
-    raw = QgsExpressionContextUtils.projectScope(project).variable(
-        PROJECT_VAR_REGISTERED_DEMS)
-    try:
-        registered_dems = json.loads(raw) if raw else []
-    except (ValueError, TypeError):
-        registered_dems = []
+    # (the caller passes the section's own list; None falls back to the project variable)
+    if registered_dems is None:
+        raw = QgsExpressionContextUtils.projectScope(project).variable(
+            PROJECT_VAR_REGISTERED_DEMS)
+        try:
+            registered_dems = json.loads(raw) if raw else []
+        except (ValueError, TypeError):
+            registered_dems = []
 
     if not registered_dems:
         raise RuntimeError(
@@ -285,6 +289,7 @@ def generate_section(gpkg_path: Path, interval: float) -> dict:
         )
 
     # Build annotation intervals for jogs and part labels
+    identity = sections.identity_for_gpkg(gpkg_path)
     ann_features = list(ann_layer.getFeatures())
     jog_intervals, named_intervals = _build_annotation_intervals(ann_features, merged_line)
     n_named = len(named_intervals)
@@ -315,6 +320,7 @@ def generate_section(gpkg_path: Path, interval: float) -> dict:
             ))
             feat.setAttribute(fields.indexOf("part"), part)
             feat.setAttribute(fields.indexOf("dem_source"), dem_name)
+            sections.apply_identity(feat, fields, identity)
             label_idx = fields.indexOf("label")
             if label_idx >= 0:
                 feat.setAttribute(label_idx, label)

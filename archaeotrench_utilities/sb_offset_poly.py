@@ -25,6 +25,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from . import sections
+
 
 def _find_layer(gpkg_path: Path, table: str) -> QgsVectorLayer | None:
     for layer in QgsProject.instance().mapLayers().values():
@@ -73,6 +75,7 @@ def create_offset_polygons(gpkg_path: Path, offset: float) -> dict:
         )
 
     fields = dst_layer.fields()
+    identity = sections.identity_for_gpkg(gpkg_path)
     part_idx  = fields.indexOf("part")
     label_idx = fields.indexOf("label")
 
@@ -105,6 +108,7 @@ def create_offset_polygons(gpkg_path: Path, offset: float) -> dict:
             feat.setAttribute(part_idx, src_feat["part"])
         if label_idx >= 0:
             feat.setAttribute(label_idx, src_feat["label"])
+        sections.apply_identity(feat, fields, identity)
         feats_to_write.append(feat)
 
     if feats_to_write:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from qgis.PyQt.QtWidgets import (
-    QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QListWidget, QListWidgetItem,
     QMessageBox, QVBoxLayout,
 )
 
@@ -13,7 +13,8 @@ from .compat import (
     BTN_OK, BTN_CANCEL, HORIZONTAL,
     ITEM_USER_CHECKABLE, ITEM_ENABLED, CHECKED, UNCHECKED,
 )
-from .sb_project import PROJECT_VAR_REGISTERED_DEMS, PROJECT_VAR_SECTION_NAME
+from .dialog_sb_common import NO_SECTION_MESSAGE, SectionCombo
+from .sb_project import PROJECT_VAR_REGISTERED_DEMS
 
 
 class SbDemsDialog(QDialog):
@@ -25,9 +26,13 @@ class SbDemsDialog(QDialog):
         self._build_ui()
 
     def _build_ui(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-
         layout = QVBoxLayout(self)
+
+        self._section_combo = SectionCombo(self._iface)
+        self._section_combo.currentIndexChanged.connect(self._populate_list)
+        form = QFormLayout()
+        form.addRow("Section:", self._section_combo)
+        layout.addLayout(form)
 
         layout.addWidget(QLabel(
             "Select the raster layers to use as DEMs in this section.\n"
@@ -40,8 +45,8 @@ class SbDemsDialog(QDialog):
         self._populate_list()
 
         info = QLabel(
-            "The selection is saved as project variable sb_registered_dems "
-            "and applied immediately to the Annotations layer."
+            "The selection belongs to the chosen section: it is saved in the "
+            "section's GeoPackage and applied immediately to its Annotations layer."
         )
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -51,15 +56,13 @@ class SbDemsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _populate_list(self):
-        from qgis.core import QgsProject, QgsRasterLayer, QgsExpressionContextUtils
+    def _populate_list(self, *_):
+        from qgis.core import QgsProject, QgsRasterLayer
+        from . import sb_project
 
-        scope = QgsExpressionContextUtils.projectScope(QgsProject.instance())
-        raw = scope.variable(PROJECT_VAR_REGISTERED_DEMS)
-        try:
-            saved_names = set(json.loads(raw)) if raw else set()
-        except (ValueError, TypeError):
-            saved_names = set()
+        self._dem_list.clear()
+        ref = self._section_combo.current_ref()
+        saved_names = set(sb_project.registered_dems(ref)) if ref else set()
 
         for layer in QgsProject.instance().mapLayers().values():
             if not isinstance(layer, QgsRasterLayer):
@@ -80,22 +83,17 @@ class SbDemsDialog(QDialog):
         ]
 
     def _on_ok(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-        from . import sb_project
+        from . import sb_project, sections
+
+        ref = self._section_combo.current_ref()
+        if ref is None:
+            QMessageBox.warning(self, "No section", NO_SECTION_MESSAGE)
+            return
 
         checked = self._checked_names()
-
-        project = QgsProject.instance()
-        QgsExpressionContextUtils.setProjectVariable(
-            project, PROJECT_VAR_REGISTERED_DEMS, json.dumps(checked))
-
+        sections.set_setting(ref, PROJECT_VAR_REGISTERED_DEMS, json.dumps(checked))
         # Update the ValueMap widget on sb_annotations if available
-        section_name = QgsExpressionContextUtils.projectScope(project).variable(
-            PROJECT_VAR_SECTION_NAME)
-        if section_name:
-            gpkg = sb_project.get_section_gpkg(section_name)
-            if gpkg:
-                sb_project.configure_annotations_widget(gpkg)
+        sb_project.configure_annotations_widget(ref.gpkg, checked)
 
         if checked:
             QMessageBox.information(

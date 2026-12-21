@@ -72,6 +72,24 @@ MESSAGES = {
     "ATU_CONTEXT_OTHER_TRENCH":
         "Context {context} ({table}) already belongs to trench {other}: a context number is "
         "unique across all trenches and sites. Renumber it here, or free it first in trench {other}.",
+    "ATU_SECTION_REVISION_CONFLICT":
+        "Section {section} of {trench} was published by {published_by} on {published_at}, after "
+        "your copy (central revision {revision}). Download it before publishing, or publish "
+        "anyway (this overwrites their work).",
+    "ATU_SECTION_LOCKED":
+        "Section {section} of {trench} is held by {held_by} since {held_at}.",
+    "ATU_SECTION_NOT_PUBLISHED":
+        "Nothing has been published for section {section} of {trench} yet: there is nothing to download.",
+    "ATU_UUID_OTHER_SECTION":
+        "Feature {uuid} ({table}) already belongs to section {other_section} of {other}.",
+    "ATU_SECTION_NAME":
+        "“{section}” is not a valid section name (1–30 characters, none of \\ / : * ? \" < > |, "
+        "no spaces at the ends, no trailing dot).",
+    "ATU_SECTION_NAME_CLASH":
+        "Trench {trench} already has a section named “{other}”: section names are unique "
+        "ignoring case, so “{section}” is refused.",
+    "ATU_SECTION_PATTERN":
+        "Section name “{section}” does not follow the naming of trench {trench} (expected: {pattern}).",
     "ATU_MISSING_UUID": "Features without uuid in {table}.",
     "ATU_DUPLICATE_UUID": "Duplicate uuid {uuid} in {table}.",
 }

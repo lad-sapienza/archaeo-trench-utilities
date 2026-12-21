@@ -13,7 +13,7 @@ from .central_widgets import ConnectionBar
 
 
 class RegisterTrenchDialog(QDialog):
-    def __init__(self, trench="", site="", pattern="", label="", parent=None):
+    def __init__(self, trench="", site="", pattern="", label="", sec_pattern="", parent=None):
         super().__init__(parent)
         self.setWindowTitle("Register trench")
         self.setMinimumWidth(420)
@@ -25,15 +25,20 @@ class RegisterTrenchDialog(QDialog):
         self.site.setPlaceholderText("e.g. caj, basilica (informational)")
         self.pattern = QLineEdit(pattern)
         self.pattern.setPlaceholderText("regular expression, e.g. BAS-[0-9]+  (empty = no check)")
+        self.sec_pattern = QLineEdit(sec_pattern)
+        self.sec_pattern.setPlaceholderText("regular expression for NEW section names, e.g. [NESW]  (empty = free)")
         self.label = QLineEdit(label)
         self.label.setPlaceholderText("optional description")
         form.addRow("Trench code:", self.trench)
         form.addRow("Site:", self.site)
         form.addRow("Context numbering:", self.pattern)
+        form.addRow("Section names:", self.sec_pattern)
         form.addRow("Description:", self.label)
         lay.addLayout(form)
         note = QLabel("The numbering is a regular expression matched against the whole context "
-                      "number of every feature of the trench. Registering an existing code updates it.")
+                      "number of every feature of the trench. Section names are free text (unique in the trench, "
+                      "ignoring case); a pattern only restricts the names of sections published from now "
+                      "on. Registering an existing code updates it.")
         note.setWordWrap(True)
         note.setStyleSheet("color: grey;")
         lay.addWidget(note)
@@ -70,8 +75,8 @@ class CentralAdminDialog(QDialog):
         self._text.setWordWrap(True)
         lay.addWidget(self._text)
 
-        self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(["Trench", "Site", "Numbering", "Revision", "Held by"])
+        self._table = QTableWidget(0, 7)
+        self._table.setHorizontalHeaderLabels(["Trench", "Site", "Numbering", "Revision", "Held by", "Sections", "Section names"])
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch
             if hasattr(QHeaderView, "ResizeMode") else QHeaderView.Stretch)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers
@@ -144,7 +149,8 @@ class CentralAdminDialog(QDialog):
         self._text.setText(msg)
         self._table.setRowCount(len(st["trenches"]))
         for r, t in enumerate(st["trenches"]):
-            for c, v in enumerate((t["trench"], t["site"], t["ctx_pattern"], str(t["revision"]), t["lock"])):
+            for c, v in enumerate((t["trench"], t["site"], t["ctx_pattern"], str(t["revision"]), t["lock"],
+                       str(t["sections"]), t["sec_pattern"])):
                 self._table.setItem(r, c, QTableWidgetItem(v))
         self._enable()
 
@@ -175,7 +181,8 @@ class CentralAdminDialog(QDialog):
             return
         QApplication.setOverrideCursor(self.cursor())
         try:
-            res = central_admin.install(conn, version, commit)
+            res = central_admin.install(conn, version, commit,
+                                          central_admin.template_version("section"))
         except central.CentralError as e:
             QApplication.restoreOverrideCursor()
             QMessageBox.warning(self, "Not installed", str(e))
@@ -189,23 +196,25 @@ class CentralAdminDialog(QDialog):
         conn = self._bar.connection()
         if not conn or not (self._state and self._state["installed"]):
             return
-        trench = site = pattern = ""
+        trench = site = pattern = sec_pattern = ""
         if edit and self._table.currentRow() >= 0:
             t = self._state["trenches"][self._table.currentRow()]
-            trench, site, pattern = t["trench"], t["site"], t["ctx_pattern"]
+            trench, site, pattern, sec_pattern = t["trench"], t["site"], t["ctx_pattern"], t["sec_pattern"]
         else:
             from qgis.core import QgsProject
             from .context import _find_gpkg_path
             gpkg = _find_gpkg_path(QgsProject.instance())
             if gpkg:
                 trench = central.project_trench(gpkg)
-        dlg = RegisterTrenchDialog(trench, site, pattern, parent=self)
+        dlg = RegisterTrenchDialog(trench, site, pattern, sec_pattern=sec_pattern, parent=self)
         from .compat import exec_dialog
         if not exec_dialog(dlg):
             return
         try:
             res = central_admin.register_trench(conn, dlg.trench.text(), dlg.site.text(),
-                                                dlg.pattern.text(), dlg.label.text())
+                                                dlg.pattern.text(), dlg.label.text(),
+                                                dlg.sec_pattern.text()
+                                                if int(self._state.get("script_revision") or 0) >= 5 else None)
         except central.CentralError as e:
             QMessageBox.warning(self, "Register trench", str(e))
             return

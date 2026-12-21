@@ -98,13 +98,7 @@ class SyncDialog(QDialog):
 
     def _populate_style_sets(self):
         """Fill the style-set dropdown from the template (called after project is known)."""
-        from qgis.core import QgsProject
-        from .styles import _find_gpkg_for_project
-        project = QgsProject.instance()
-        gpkg = _find_gpkg_for_project(project)
-        from .styles import _read_meta_value
-        project_type = (_read_meta_value(gpkg, "project_type") if gpkg else None) or "plan"
-        sets = sync_mod.available_style_sets(project_type)
+        sets = sync_mod.available_style_sets(sync_mod.project_types())
         self._style_combo.blockSignals(True)
         self._style_combo.clear()
         self._style_combo.addItems(sets)
@@ -120,19 +114,12 @@ class SyncDialog(QDialog):
         style_set = self._style_combo.currentText() or DEFAULT_STYLE_SET
         self._statuses, error = sync_mod.inspect_project(style_set)
 
-        # Build the QML index for the current style set
-        from qgis.core import QgsProject
-        from .styles import _find_gpkg_for_project
-        from .styles import _build_qml_index
-        from . import git_manager
-        gpkg = _find_gpkg_for_project(QgsProject.instance())
-        from .styles import _read_meta_value
-        project_type = (_read_meta_value(gpkg, "project_type") if gpkg else None) or "plan"
-        styles_dir = git_manager.get_template_dir(project_type) / "styles" / style_set
-        self._qml_index = _build_qml_index(styles_dir) if styles_dir.is_dir() else {}
-        qml_options = [_NO_STYLE] + sorted(
-            p.name for p in self._qml_index.values()
-        )
+        # QML index per template type (plan / section): their file names can coincide
+        self._qml_index = {}
+        qml_options = {}
+        for t in {st.project_type for st in self._statuses} or {"plan"}:
+            self._qml_index[t] = sync_mod.qml_index_for(t, style_set)
+            qml_options[t] = [_NO_STYLE] + sorted(p.name for p in self._qml_index[t].values())
 
         if error:
             self._status_label.setText(error)
@@ -156,7 +143,10 @@ class SyncDialog(QDialog):
             self._table.setItem(row, _COL_CHECK, chk)
 
             # Layer name
-            self._table.setItem(row, _COL_LAYER, QTableWidgetItem(st.layer_name))
+            name = st.layer_name
+            if st.project_type == "section":
+                name += "  (section)"
+            self._table.setItem(row, _COL_LAYER, QTableWidgetItem(name))
 
             # Schema status
             if st.missing_columns:
@@ -170,7 +160,7 @@ class SyncDialog(QDialog):
 
             # Style column — editable combo pre-set to auto-matched QML
             style_combo = QComboBox()
-            style_combo.addItems(qml_options)
+            style_combo.addItems(qml_options[st.project_type])
             if st.style_qml:
                 style_combo.setCurrentText(st.style_qml.name)
             else:
@@ -209,7 +199,8 @@ class SyncDialog(QDialog):
                 else:
                     # Look up Path by filename from the index
                     qml_overrides[st.layer_id] = next(
-                        (p for p in self._qml_index.values() if p.name == chosen), None
+                        (p for p in self._qml_index.get(st.project_type, {}).values()
+                         if p.name == chosen), None
                     )
 
         if not selected_ids:
