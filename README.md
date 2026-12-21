@@ -16,7 +16,7 @@ Developed at [LAD — Laboratorio di Archeologia Digitale](https://lad.saras.uni
 
 Questa parte è scritta per chi scava e documenta, non per chi programma. Non serve conoscere QGIS a fondo: servono pochi gesti, sempre gli stessi. La documentazione tecnica completa, per chi mantiene il plugin, **segue più sotto** (vedi [Documentazione tecnica](#documentazione-tecnica)).
 
-I nomi dei comandi sono lasciati in inglese, come li vedi nei menu: li trovi in **Plugins → ArchaeoTrench Utilities** e nella barra degli strumenti del plugin.
+I nomi dei comandi sono lasciati in inglese, come li vedi nei menu: li trovi in **Plugins → ArchaeoTrench Utilities** e nella barra degli strumenti del plugin. Nella barra c'è un pulsante per l'archivio centrale (icona del lucchetto): il clic apre **Status and lock…**, la freccina accanto mostra anche Download, Publish e Prepare; lo stesso vale per il pulsante di Section Builder.
 
 ### L'idea in poche righe
 
@@ -228,7 +228,7 @@ A third piece is optional: a **central PostGIS repository** ([see below](#centra
 
 ## Features
 
-All actions are available both from **Plugins → ArchaeoTrench Utilities** and from a dedicated **toolbar**, so frequent operations are one click away. Icons are from [Tabler Icons](https://tabler.io/icons) (MIT) and are recoloured at load time to match the active QGIS palette — they follow light and dark themes automatically.
+All actions are available both from **Plugins → ArchaeoTrench Utilities** and from a dedicated **toolbar**, so frequent operations are one click away. The two submenus have a split button each on the toolbar: *Central repository* (click → Status and lock, arrow → Download, Publish, Prepare) and *Section Builder* (click → Generate section, arrow → all its actions). Icons are from [Tabler Icons](https://tabler.io/icons) (MIT) and are recoloured at load time to match the active QGIS palette — they follow light and dark themes automatically.
 
 | Menu item | What it does |
 |---|---|

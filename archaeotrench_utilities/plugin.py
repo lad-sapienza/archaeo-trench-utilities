@@ -22,6 +22,7 @@ class ArchaeoTrenchPlugin:
         self._toolbar = None
         self._sb_menu: QMenu | None = None
         self._central_menu: QMenu | None = None
+        self._central_btn = None
         self._quota_manager = None
         self._cb_dock = None
         self._cb_action: QAction | None = None
@@ -100,26 +101,42 @@ class ArchaeoTrenchPlugin:
         self._central_menu = QMenu("Central repository", self._iface.mainWindow())
         self._central_menu.setIcon(themed_icon("cloud-upload"))
         self._menu.addMenu(self._central_menu)
-        act_prepare = QAction(themed_icon("cloud-upload"), "Prepare trench…", self._iface.mainWindow())
-        act_prepare.setToolTip("Add uuid/trench columns and fill them in an existing trench GeoPackage")
-        act_prepare.triggered.connect(self.run_central_prepare)
-        self._central_menu.addAction(act_prepare)
-        self._actions.append(act_prepare)
-        act_publish = QAction(themed_icon("cloud-upload"), "Publish trench…", self._iface.mainWindow())
-        act_publish.setToolTip("Send this trench's GeoPackage to the central PostGIS repository")
-        act_publish.triggered.connect(self.run_central_publish)
-        self._central_menu.addAction(act_publish)
-        self._actions.append(act_publish)
-        act_status = QAction(themed_icon("lock"), "Status and lock…", self._iface.mainWindow())
-        act_status.setToolTip("Central revision, who holds the trench, local changes; take or release the soft lock")
-        act_status.triggered.connect(self.run_central_status)
-        self._central_menu.addAction(act_status)
-        self._actions.append(act_status)
-        act_download = QAction(themed_icon("cloud-download"), "Download trench…", self._iface.mainWindow())
-        act_download.setToolTip("Replace this trench's features with the central PostGIS copy (backup first)")
-        act_download.triggered.connect(self.run_central_download)
-        self._central_menu.addAction(act_download)
-        self._actions.append(act_download)
+        def central_action(icon, text, tip, callback):
+            act = QAction(themed_icon(icon), text, self._iface.mainWindow())
+            act.setToolTip("Central repository — " + tip)
+            act.triggered.connect(callback)
+            self._central_menu.addAction(act)
+            self._actions.append(act)
+            return act
+
+        act_prepare = central_action(
+            "cloud-upload", "Prepare trench…",
+            "add uuid/trench columns and fill them in an existing trench GeoPackage",
+            self.run_central_prepare)
+        act_status = central_action(
+            "lock", "Status and lock…",
+            "central revision, who holds the trench, local changes; take or release the soft lock",
+            self.run_central_status)
+        act_download = central_action(
+            "cloud-download", "Download trench…",
+            "replace this trench's features with the central PostGIS copy (backup first)",
+            self.run_central_download)
+        act_publish = central_action(
+            "cloud-upload", "Publish trench…",
+            "check and send this trench's GeoPackage to the central PostGIS repository",
+            self.run_central_publish)
+
+        self._toolbar.addSeparator()
+        # Split button: click → Status and lock (read only); arrow → all central actions
+        central_btn = QToolButton()
+        central_btn.setPopupMode(TOOLBTN_MENU_POPUP)
+        central_btn.setDefaultAction(act_status)
+        central_drop = QMenu(central_btn)
+        for act in (act_status, act_download, act_publish, act_prepare):
+            central_drop.addAction(act)
+        central_btn.setMenu(central_drop)
+        self._toolbar.addWidget(central_btn)
+        self._central_btn = central_btn
 
         # Section Builder submenu — independent of the ATU template system
         self._menu.addSeparator()
@@ -200,6 +217,7 @@ class ArchaeoTrenchPlugin:
             self._menu = None
         self._sb_menu = None
         self._central_menu = None
+        self._central_btn = None
         self._actions.clear()
         self._template_actions.clear()
 
