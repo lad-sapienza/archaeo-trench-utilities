@@ -16,7 +16,7 @@
 -- gis.meta.schema_version must equal the template's template_version, or publishing is
 -- refused: the plugin writes it at install time. 'template_commit' is optional.
 --
--- script_revision: 3
+-- script_revision: 4
 
 CREATE TABLE IF NOT EXISTS gis.meta (key text PRIMARY KEY, value text NOT NULL);
 
@@ -140,6 +140,60 @@ BEGIN
                         FOR EACH ROW EXECUTE FUNCTION gis.tg_checks()', t);
     END LOOP;
 END $$;
+
+-- A context number belongs to ONE trench, across all sites (it may repeat inside its trench: detail,
+-- elevations… have many rows per context). gis.context_owner is the register: the primary key makes the
+-- rule hold under concurrency (a second transaction claiming the same number waits for the first and
+-- then fails). Rows are claimed by the trigger below and released by publish_trench when the last row
+-- of a context disappears from its trench.
+CREATE TABLE IF NOT EXISTS gis.context_owner (
+    context text PRIMARY KEY,
+    trench text NOT NULL REFERENCES gis.trenches ON UPDATE CASCADE
+);
+CREATE INDEX IF NOT EXISTS context_owner_trench_idx ON gis.context_owner (trench);
+
+CREATE OR REPLACE FUNCTION gis.tg_context_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v_owner text;
+BEGIN
+    INSERT INTO gis.context_owner (context, trench) VALUES (NEW.context, NEW.trench)
+    ON CONFLICT (context) DO NOTHING;
+    SELECT trench INTO v_owner FROM gis.context_owner WHERE context = NEW.context;
+    IF v_owner IS DISTINCT FROM NEW.trench THEN
+        RAISE EXCEPTION 'ATU_CONTEXT_OTHER_TRENCH' USING DETAIL = jsonb_build_object(
+            'table', TG_TABLE_NAME, 'uuid', NEW.uuid, 'context', NEW.context,
+            'trench', NEW.trench, 'other', v_owner)::text;
+    END IF;
+    RETURN NEW;
+END $$;
+
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['contexts','detail','elev_change','elevations'] LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS atu_context_owner ON gis.%I', t);
+        EXECUTE format('CREATE TRIGGER atu_context_owner BEFORE INSERT OR UPDATE OF context, trench ON gis.%I
+                        FOR EACH ROW EXECUTE FUNCTION gis.tg_context_owner()', t);
+    END LOOP;
+END $$;
+
+-- Existing data (installed before this rule): register what is there. If a number is already used in two
+-- trenches the alphabetically first one gets it; the other trench is refused at its next change.
+INSERT INTO gis.context_owner (context, trench)
+SELECT DISTINCT ON (context) context, trench FROM (
+    SELECT context, trench FROM gis.contexts UNION ALL SELECT context, trench FROM gis.detail
+    UNION ALL SELECT context, trench FROM gis.elev_change UNION ALL SELECT context, trench FROM gis.elevations
+) u ORDER BY context, trench
+ON CONFLICT (context) DO NOTHING;
+
+-- Read only: which of these context numbers (a JSON array) already belong to ANOTHER trench?
+CREATE OR REPLACE FUNCTION gis.context_conflicts(p_trench text, p_contexts jsonb)
+RETURNS jsonb LANGUAGE sql STABLE AS $$
+    SELECT coalesce(jsonb_agg(jsonb_build_object('context', context, 'trench', trench) ORDER BY context),
+                    '[]'::jsonb)
+      FROM gis.context_owner
+     WHERE trench <> p_trench
+       AND context IN (SELECT jsonb_array_elements_text(p_contexts))
+$$;
 
 -- One round-trip, one transaction: either everything is written or nothing.
 -- p_payload: {"<table>": [{"uuid": "...", <attributes>, "geom": "<hex WKB>"}, ...], ...}
@@ -266,6 +320,14 @@ BEGIN
         v_total := v_total + v_n_ins + v_n_upd + v_n_del;
         DROP TABLE _atu_stg;
     END LOOP;
+
+    -- release the numbers this trench no longer uses, so that another trench may take them
+    DELETE FROM gis.context_owner o
+     WHERE o.trench = p_trench
+       AND NOT EXISTS (SELECT 1 FROM gis.contexts    x WHERE x.trench = p_trench AND x.context = o.context)
+       AND NOT EXISTS (SELECT 1 FROM gis.detail      x WHERE x.trench = p_trench AND x.context = o.context)
+       AND NOT EXISTS (SELECT 1 FROM gis.elev_change x WHERE x.trench = p_trench AND x.context = o.context)
+       AND NOT EXISTS (SELECT 1 FROM gis.elevations  x WHERE x.trench = p_trench AND x.context = o.context);
 
     -- informative: somebody else holds the soft lock
     SELECT jsonb_build_object('held_by', held_by, 'held_at', held_at, 'note', note) INTO v_lock
@@ -413,5 +475,5 @@ BEGIN
 END $$;
 
 -- Which revision of this script is installed (the plugin compares it with its own copy).
-INSERT INTO gis.meta (key, value) VALUES ('script_revision', '3')
+INSERT INTO gis.meta (key, value) VALUES ('script_revision', '4')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;

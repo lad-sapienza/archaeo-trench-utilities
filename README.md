@@ -64,7 +64,7 @@ Da qui apri sempre il file `.qgz` della cartella.
 
 - Accendi la modifica sul livello (la matita), disegna, **compila `context`** (il numero del contesto), salva.
 - **Non scrivere in `uuid` e `trench`**: li mette il programma.
-- **Regola dei numeri.** I numeri di contesto sono unici in tutto il progetto: una US esiste una volta sola (per ora il server controlla il formato del numero, non i doppioni tra trincee: tocca a chi numera). Per i siti diversi da Çuka e Ajtoit si usa un prefisso (per esempio `BAS-100` per la Basilica). Se il server ha una regola per la tua trincea, il programma ti avvisa quando un numero non la rispetta (vedi "Pubblicare").
+- **Regola dei numeri.** I numeri di contesto sono unici in tutto il progetto: una US esiste una volta sola (il server lo garantisce: se un numero è già usato in un'altra trincea, la pubblicazione si ferma e ti dice quale trincea lo possiede). Per i siti diversi da Çuka e Ajtoit si usa un prefisso (per esempio `BAS-100` per la Basilica). Se il server ha una regola per la tua trincea, il programma ti avvisa quando un numero non la rispetta (vedi "Pubblicare").
 - **Disegna poligoni validi.** Un poligono che si incrocia da solo (a "farfalla") non può essere pubblicato: il controllo lo trova e ti dice quale contesto è.
 - **Una figura = un pezzo solo.** I poligoni "multi-parte" (più pezzi staccati in un solo elemento) vanno divisi in elementi separati.
 
@@ -388,7 +388,7 @@ URL fields auto-save on focus-out — no explicit "Save" button needed.
 
 - The plugin **only edits local GeoPackages**, one per trench. A PostgreSQL/PostGIS database (schema `gis`, [`archaeotrench_utilities/sql/gis_schema.sql`](archaeotrench_utilities/sql/gis_schema.sql)) is only the **synchronisation point**.
 - **One person per trench at a time** — there is no merging. Publishing replaces the trench's slice centrally in one transaction; a revision check refuses a copy based on an older revision.
-- Unified tables with a `trench` column (`contexts`, `detail`, `elev_change`, `elevations`, `limits`). Context numbers are meant to be unique across the whole database, sites other than Çuka e Ajtoit being told apart by a prefix (e.g. `BAS-100`) — but **the database does not enforce this yet**: only the format of a trench's numbers is checked (`ctx_pattern`); nothing rejects the same number in two trenches.
+- Unified tables with a `trench` column (`contexts`, `detail`, `elev_change`, `elevations`, `limits`). **A context number belongs to one trench, across all sites** — enforced by the database. It may repeat inside its trench (`detail`, `elevations`… have many rows per context) but never in two trenches. Sites other than Çuka e Ajtoit are told apart by a prefix (e.g. `BAS-100`), whose format can be checked per trench with `ctx_pattern`. The rule is the register `gis.context_owner` (context → trench, primary key), claimed by a trigger on the four context tables: two people publishing the same number at the same moment cannot both succeed, and plain SQL is refused as well. `publish_trench` releases the numbers a trench no longer uses, so a number can move to another trench by freeing it first (publish the trench that gives it up, then the other). The plugin also asks the server before sending (`gis.context_conflicts`) and the pre-check lists the rows concerned. Rows deleted by hand, outside the plugin, leave the number registered until the trench is next published.
 - **Primary keys are UUIDs generated on the client** (field `uuid`, filled by a form default), so features keep their identity across publish/download.
 - Validation is done by the database (constraints, triggers, the `publish_trench` function) and mirrored by a local **pre-check** that finds the same problems without network.
 - Transport: the QGIS PostgreSQL provider (`QgsProviderRegistry…providerMetadata('postgres').createConnection(name).executeSql()`), using a connection saved in QGIS — credentials stay in QGIS' auth manager and are never read by the plugin. No `psycopg2`. The connection is chosen **once, in Settings → Central repository** (name stored per user in `~/.archaeotrench/config.json`, key `central_connection`); Publish, Download and Status only show it and use it. The Settings *Test* reports the server (`host:port/dbname`), the role, the central schema version and template commit versus the local ones, and whether the project's trench is registered; *New connection…* opens QGIS' PostgreSQL connection manager. Error messages are scrubbed of `password=…`.
@@ -512,6 +512,7 @@ Layers must not be in edit mode; after the write the dialog reloads them.
 | `ATU_REVISION_CONFLICT` | publish | who published, when, which revision |
 | `ATU_INVALID_GEOMETRY` | publish (trigger) | table, context, GEOS reason |
 | `ATU_CONTEXT_PATTERN` | publish | context, table, expected pattern |
+| `ATU_CONTEXT_OTHER_TRENCH` | publish (trigger) | context, table, the trench that owns the number |
 | `ATU_MISSING_UUID`, `ATU_DUPLICATE_UUID`, `ATU_UUID_OTHER_TRENCH`, `ATU_PAYLOAD_INCOMPLETE` | publish | integrity problems (normally caught by the pre-check) |
 | `ATU_LOCKED` | take/release | holder and since when |
 | client-side: `ATU_PRECHECK`, `ATU_LOCAL_DIRTY`, `ATU_NOT_PREPARED` | plugin | problems list / unpublished changes / missing columns |
@@ -721,6 +722,7 @@ Run them with the Python that QGIS uses (in the QGIS Python console: `import sys
 | `tests/test_central_migrate.py <gpkg> <workdir>` | the template in `~/.archaeotrench` (copied to a redirected `HOME`) | deploy defaults, Prepare: backup, restore on failure, idempotency, geometries unchanged |
 | `tests/test_central_publish.py <gpkg> <workdir>` | Docker | publish, conflict, forced publish, schema/trench errors, scrubbed passwords, transport timings |
 | `tests/test_central_download.py <gpkg> <workdir>` | Docker | dirty guard, backup, diff write, R-tree consistency, rollback, fingerprints |
+| `tests/test_central_context_unique.py <gpkg> <workdir>` | Docker | context numbers unique across trenches: plain SQL refused, two simultaneous claims, back-fill, pre-check, release and move of a number, old server |
 | `tests/test_central_lock.py <gpkg> <workdir>` | Docker | site, numbering pattern (local and server), soft lock with two roles |
 | `tests/test_central_install.py <workdir>` | Docker | scope check, no PostGIS / no schema / no CREATE refused (nothing created, even for a superuser), bdus-ops-like role installs, BraDypUS-like table untouched, idempotent, update path, trench registration (needs no GeoPackage) |
 | `tests/proto_central.py <gpkg>` | Docker (QGIS-free) | server-side checks and scaling timings |

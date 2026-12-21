@@ -69,6 +69,9 @@ MESSAGES = {
     "ATU_CONTEXT_PATTERN":
         "Context {context} ({table}) does not follow the numbering of trench {trench} "
         "(expected: {pattern}).",
+    "ATU_CONTEXT_OTHER_TRENCH":
+        "Context {context} ({table}) already belongs to trench {other}: a context number is "
+        "unique across all trenches and sites. Renumber it here, or free it first in trench {other}.",
     "ATU_MISSING_UUID": "Features without uuid in {table}.",
     "ATU_DUPLICATE_UUID": "Duplicate uuid {uuid} in {table}.",
 }
@@ -264,6 +267,22 @@ def trench_status(trench: str, connection_name: str) -> dict:
     return _call(connection_name, "gis.trench_status(%s)" % _q(trench))
 
 
+def context_conflicts(trench: str, contexts, connection_name: str) -> dict:
+    """{context: other_trench} for the given context numbers that already belong to another
+    trench on the server (read only). Servers installed before script revision 4 → {}."""
+    contexts = sorted({str(c) for c in contexts if c})
+    if not contexts:
+        return {}
+    try:
+        rows = _call(connection_name, "gis.context_conflicts(%s, %s::jsonb)" % (
+            _q(trench), _q(json.dumps(contexts))))
+    except CentralError as e:
+        if e.code == "ATU_NO_SCHEMA":
+            return {}
+        raise
+    return {r["context"]: r["trench"] for r in rows}
+
+
 def take_trench(trench: str, connection_name: str, force: bool = False, note: str | None = None) -> dict:
     """Take the soft lock. Held by somebody else → CentralError ATU_LOCKED unless force."""
     return _call(connection_name, "gis.take_trench(%s, %s, %s)" % (
@@ -346,7 +365,9 @@ def publish_trench(gpkg_path: str, trench: str, connection_name: str,
 
     identity = check_server(gpkg_path, connection_name, accept_new_server)
     status = trench_status(trench, connection_name)      # also: unknown trench → clear error
-    problems = central_precheck.check_geopackage(gpkg_path, trench, status.get("ctx_pattern"))
+    problems = central_precheck.check_geopackage(
+        gpkg_path, trench, status.get("ctx_pattern"),
+        context_conflicts(trench, central_precheck.local_contexts(gpkg_path), connection_name))
     if problems:
         raise CentralError("%d problem(s) must be fixed before publishing:\n%s" % (
             len(problems), "\n".join(central_precheck.format_problems(problems, 15))),
