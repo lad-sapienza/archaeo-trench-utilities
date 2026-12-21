@@ -379,7 +379,7 @@ def add_set_group(project, gpkg_path: str, name: str, contexts, dirty: bool = Fa
 
     if new_ids:
         # Deferred so QGIS's own post-add style initialisation does not
-        # overwrite ours (same approach as context.add_context).
+        # overwrite ours (QGIS applies a default style after addMapLayer).
         QTimer.singleShot(0, lambda: _apply_set_styles(project, new_ids))
     return group
 

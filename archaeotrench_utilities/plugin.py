@@ -60,12 +60,6 @@ class ArchaeoTrenchPlugin:
         ))
         self._menu.addSeparator()
         self._toolbar.addSeparator()
-        self._template_actions.append(self._add_action(
-            "Add context…",
-            "Add a layer group for a new excavation context to the current project",
-            self.run_add_context,
-            "library-plus",
-        ))
         self._cb_action = self._add_action(
             "Context browser",
             "Show or hide the panel that filters contexts, elevations and detail by ticking contexts",
@@ -225,10 +219,6 @@ class ArchaeoTrenchPlugin:
     def run_sync(self):
         from .dialog_sync import SyncDialog
         exec_dialog(SyncDialog(self._iface.mainWindow()))
-
-    def run_add_context(self):
-        from .dialog_context import AddContextDialog
-        exec_dialog(AddContextDialog(self._iface.mainWindow()))
 
     def toggle_context_browser(self, checked: bool = True):
         from .compat import RIGHT_DOCK_AREA

@@ -2,8 +2,8 @@
 
 Layer symbology is embedded in the .qgz like in any QGIS project: opening a
 project never touches saved styles. Template QMLs are applied ONLY by
-explicit plugin actions — deploy, Sync from template, Add context, and
-set_active_style_set(). The active style set is persisted in the project
+explicit plugin actions — deploy, Sync from template, the Context browser
+and set_active_style_set(). The active style set is persisted in the project
 variable `at_active_style`.
 
 Layer → QML matching rule:

@@ -28,7 +28,6 @@ All actions are available both from **Plugins → ArchaeoTrench Utilities** and 
 | Menu item | What it does |
 |---|---|
 | **Deploy new trench…** | Create a GeoPackage + QGIS project from the template |
-| **Add context…** | Add a context layer group to the current project |
 | **Context browser** | Side panel: context sets (e.g. phases) as layer groups; tick contexts, save, rename, switch elevations/detail on and off per set |
 | **Settings…** | View/edit per-project settings and template repository URLs |
 | **Auto-elevation…** | Auto-populate an elevation field by sampling a DEM raster |
@@ -80,19 +79,9 @@ Opening Settings on a project that has no `aTrench_settings` table (e.g. an exte
 
 URL fields auto-save on focus-out. These settings were previously split across the publish dialog.
 
-### Add context
-
-Each excavation context (e.g. `c100`, `c101`) gets its own layer group pointing to the same GeoPackage tables. The plugin:
-
-1. Inserts a new group at the top of the layer tree.
-2. Adds one vector layer per selected table (e.g. `elevations`, `detail`, `contexts`).
-3. Applies the matching QML style from the template, deferred via `QTimer` so QGIS's own post-load style initialisation does not overwrite it.
-
-Multiple style sets are supported. If more than one is available, the dialog offers a dropdown; otherwise it reports the single set being used.
-
 ### Context browser
 
-A dock panel (toolbar icon with three stacked layers, or *Plugins → ArchaeoTrench Utilities → Context browser*) for viewing and plotting contexts. It replaces the one-group-per-context approach of *Add context…* — 3 layers per context, 60 layers for a 20-context phase plan — with **one group per context set** (e.g. a phase), holding one layer per table (`elevations`, `detail`, `contexts`, `elev_change`) whose provider filter is
+A dock panel (toolbar icon with three stacked layers, or *Plugins → ArchaeoTrench Utilities → Context browser*) for viewing and plotting contexts. It replaced the old one-group-per-context approach (the *Add context…* action, now removed: 3 layers per context, 60 layers for a 20-context phase plan) with **one group per context set** (e.g. a phase), holding one layer per table (`elevations`, `detail`, `contexts`, `elev_change`) whose provider filter is
 
 ```sql
 "context" IN ('101', '102', '115')
@@ -327,7 +316,7 @@ The type is written to `aTrench_settings` → `project_type` inside the GeoPacka
 
 ## QGIS project structure
 
-Each deployed project has a single **Gen** group containing all base layers in draw order (limits → elev_change → contexts → detail → elevations). Additional context groups (e.g. **c100**) are added later via *Add context…* — they share the same GeoPackage tables with context-prefixed display names.
+Each deployed project has a single **Gen** group containing all base layers in draw order (limits → elev_change → contexts → detail → elevations). Context sets are added later from the **Context browser**; projects made with the old *Add context…* action keep their per-context groups, which are ordinary layers.
 
 QML matching uses longest-stem substring: `elevations.qml` matches both `Elevations` and `c100 Elevations`.
 
@@ -343,7 +332,7 @@ QML matching uses longest-stem substring: `elevations.qml` matches both `Elevati
 | `project_builder.py` | Programmatic QGIS project generation (layers, groups, styles, save) |
 | `sync.py` | Schema diff + style sync: template → open project |
 | `export_schema.py` | Schema + style export: open project → template |
-| `context.py` | Add-context logic (new layer group + deferred style application) |
+| `context.py` | Shared helpers: trench GeoPackage lookup, project type |
 | `context_browser.py` | Context browser logic: set groups, provider filters, saved sets (pure helpers testable without QGIS) |
 | `dock_context_browser.py` | Context browser dock panel + `ContextSetWatcher` (Layers-panel indicators, rename sync) |
 | `dialog_settings.py` | Settings dialog (project + template config, adopt flow) |
@@ -373,7 +362,7 @@ Each `sb_*`/feature module has a matching `dialog_*.py` with its UI.
 ## Notes
 
 - All template files are plain text — `schema.sql` and QML files can be reviewed and merged in any git client.
-- Layer symbology is embedded in the `.qgz` like in any QGIS project: opening a project never alters saved styles. Template QMLs are applied only by explicit plugin actions (deploy, Sync from template, Add context, switch style set), so per-trench style customisations survive until you deliberately sync.
+- Layer symbology is embedded in the `.qgz` like in any QGIS project: opening a project never alters saved styles. Template QMLs are applied only by explicit plugin actions (deploy, Sync from template, Context browser, switch style set), so per-trench style customisations survive until you deliberately sync.
 - The plugin never stores direct layer references across Qt event boundaries; it uses layer IDs and looks layers up from `QgsProject` on demand, avoiding crashes during QGIS shutdown.
 - Icons are [Tabler Icons](https://tabler.io/icons) (MIT license, see `archaeotrench_utilities/icons/LICENSE`), recoloured at runtime to follow the active QGIS theme.
 - Developed at [LAD-Sapienza](https://lad.saras.uniroma1.it) for the Çuka e Ajtoit excavation project. Not intended for the QGIS Plugin Repository — distributed directly to the team.

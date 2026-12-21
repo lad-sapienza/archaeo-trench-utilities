@@ -10,7 +10,7 @@ archaeotrench_utilities/      the plugin package (copied/symlinked into the QGIS
   compat.py                   Qt5/Qt6 and QGIS 3/4 shims — every Qt enum comes from here
   deploy.py schema.py project_builder.py   Deploy new trench
   sync.py export_schema.py styles.py git_manager.py   template ⇄ project
-  context.py dialog_context.py             Add context… (one group per context, legacy approach)
+  context.py                               shared helpers (trench GeoPackage lookup, project type)
   context_browser.py dock_context_browser.py   Context browser (context sets as groups)
   quota.py dialog_quota.py                 Auto-elevation from a DEM
   sb_*.py dialog_sb_*.py                   Section Builder (independent of the template system)
