@@ -9,16 +9,18 @@ from qgis.PyQt.QtWidgets import (
 
 from .compat import BTN_CLOSE, BTN_ROLE_ACCEPT, HORIZONTAL, MSGBOX_NO, MSGBOX_YES
 from . import central
-from .central_widgets import ConnectionBar
+from . import central_section
+from .central_widgets import ConnectionBar, TargetPicker
 
 
 class CentralDownloadDialog(QDialog):
     def __init__(self, iface, parent=None):
         super().__init__(parent)
         self._iface = iface
-        self.setWindowTitle("ArchaeoTrench — Download trench from central repository")
+        self.setWindowTitle("ArchaeoTrench — Download from central repository")
         self.setMinimumWidth(560)
-        self._gpkg = self._find_gpkg()
+        self._picker = TargetPicker(iface, self)
+        self._gpkg = self._picker.gpkg()
         self._build_ui()
         self._refresh_state()
 
@@ -31,21 +33,24 @@ class CentralDownloadDialog(QDialog):
     def _build_ui(self):
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        self._picker.changed.connect(self._on_target)
+        form.addRow("Download:", self._picker)
         self._gpkg_label = QLabel(self._gpkg or "No trench GeoPackage in the current project")
         self._gpkg_label.setWordWrap(True)
         form.addRow("GeoPackage:", self._gpkg_label)
 
-        self._trench = QLineEdit(central.project_trench(self._gpkg) if self._gpkg else "")
+        self._trench = QLineEdit()
         self._trench.setPlaceholderText("trench code as registered centrally, e.g. T23")
         form.addRow("Trench:", self._trench)
+        self._fill_trench()
 
         layout.addLayout(form)
         self._bar = ConnectionBar(self._iface, self)
         self._bar.changed.connect(self._update_enabled)
         layout.addWidget(self._bar)
 
-        warn = QLabel("The local features are replaced by the central copy of the trench. "
-                      "A backup of the GeoPackage is made first.")
+        warn = QLabel("The local features are replaced by the central copy of the trench "
+                      "(or of the selected section). A backup of the GeoPackage is made first.")
         warn.setWordWrap(True)
         layout.addWidget(warn)
 
@@ -65,6 +70,22 @@ class CentralDownloadDialog(QDialog):
         layout.addWidget(buttons)
         self._update_enabled()
 
+    def _fill_trench(self):
+        if self._picker.is_section():
+            self._trench.setText(self._picker.trench() or "")
+            self._trench.setReadOnly(True)
+        else:
+            self._trench.setReadOnly(False)
+            self._trench.setText(central.project_trench(self._gpkg) if self._gpkg else "")
+
+    def _on_target(self):
+        self._gpkg = self._picker.gpkg()
+        self._gpkg_label.setText(self._gpkg or "No trench GeoPackage in the current project")
+        self._fill_trench()
+        self._log.clear()
+        self._refresh_state()
+        self._update_enabled()
+
     def _update_enabled(self):
         if hasattr(self, "_btn"):
             self._btn.setEnabled(bool(self._gpkg and self._bar.connection()))
@@ -73,7 +94,8 @@ class CentralDownloadDialog(QDialog):
         if not self._gpkg:
             return
         try:
-            st = central.local_state(self._gpkg)
+            st = (central_section.local_state(self._gpkg) if self._picker.is_section()
+                  else central.local_state(self._gpkg))
         except Exception as e:
             self._state.setText("Cannot read the GeoPackage: %s" % e)
             return
@@ -116,8 +138,12 @@ class CentralDownloadDialog(QDialog):
 
     def _download(self, trench, conn, force, new_server=False):
         try:
-            res = central.download_trench(self._gpkg, trench, conn, force=force,
-                                          accept_new_server=new_server)
+            if self._picker.is_section():
+                res = central_section.download_section(self._gpkg, conn, force=force,
+                                                       accept_new_server=new_server)
+            else:
+                res = central.download_trench(self._gpkg, trench, conn, force=force,
+                                              accept_new_server=new_server)
         except central.CentralError as e:
             if e.code == "ATU_OTHER_SERVER" and not new_server:
                 ans = QMessageBox.question(

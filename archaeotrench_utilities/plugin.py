@@ -151,19 +151,19 @@ class ArchaeoTrenchPlugin:
 
         act_sb_new = self._add_sb_action(
             "New section…",
-            "Initialise a new section: create sb_* tables and add layers to the project",
+            "Add a section to this trench (its own GeoPackage, linked to the trench) and its layers to the project",
             self.run_sb_project,
             "square-plus",
         )
         act_sb_dems = self._add_sb_action(
             "Manage DEMs…",
-            "Register which raster layers are available as DEMs for this section",
+            "Register which raster layers are sampled as DEMs by a section",
             self.run_sb_dems,
             "chart-line",
         )
         act_sb_gen = self._add_sb_action(
             "Generate section…",
-            "Sample all registered DEMs along the section line and build sb_section_ln",
+            "Sample all DEMs registered for a section along its section line and build sb_section_ln",
             self.run_sb_generate,
             "vector-spline",
         )

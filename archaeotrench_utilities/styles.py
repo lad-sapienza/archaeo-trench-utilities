@@ -56,7 +56,17 @@ def apply_style_set(style_set: str | None = None) -> list:
     qml_index = _build_qml_index(styles_dir)
     report = []
 
+    from . import sections
+
     for layer in project.mapLayers().values():
+        # Layers of a section GeoPackage are styled by the section template,
+        # never by the plan style set (their names contain "contexts", "limits"…).
+        if sections.is_section_layer(layer):
+            qml = sections.apply_template_style(layer, style_set)
+            if qml:
+                layer.triggerRepaint()
+                report.append((layer.name(), qml))
+            continue
         qml = _match_qml(layer.name(), qml_index)
         if qml:
             layer.loadNamedStyle(str(qml))

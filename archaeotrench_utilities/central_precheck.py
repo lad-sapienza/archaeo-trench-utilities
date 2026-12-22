@@ -9,7 +9,7 @@ the field. The database stays the authority; this is the same rule set run
 locally. QGIS is imported lazily (QGIS 3.16 → 4.x, no Qt enums used).
 """
 
-from .central_payload import TABLE_ORDER
+from .central_payload import SECTION_SPEC, TABLE_ORDER
 
 # Tables whose `context` must not be empty.
 CONTEXT_REQUIRED = ("contexts", "detail", "elev_change", "elevations")
@@ -25,6 +25,7 @@ FOREIGN_TRENCH = "foreign_trench"
 MISSING_TABLE = "missing_table"
 CONTEXT_PATTERN = "context_pattern"
 CONTEXT_OTHER_TRENCH = "context_other_trench"
+FOREIGN_SECTION = "foreign_section"
 
 
 def _validity_reason(geom):
@@ -116,15 +117,69 @@ def check_geopackage(gpkg_path, trench, ctx_pattern=None, foreign_contexts=None)
                 if tr not in (None, NULL) and str(tr).strip() and str(tr).strip() != trench:
                     add(table, fid, ctx, FOREIGN_TRENCH, str(tr).strip())
 
-            geom = feat.geometry()
-            if geom is None or geom.isNull() or geom.isEmpty():
-                add(table, fid, ctx, EMPTY_GEOMETRY)
-                continue
-            if geom.isMultipart():
-                add(table, fid, ctx, MULTIPART, "%d parts" % len(geom.asGeometryCollection()))
-                continue
-            if not geom.isGeosValid():
-                add(table, fid, ctx, INVALID_GEOMETRY, _validity_reason(geom))
+            bad = geometry_problem(feat.geometry())
+            if bad:
+                add(table, fid, ctx, *bad)
+    return problems
+
+
+def geometry_problem(geom):
+    """(code, detail) when a geometry cannot be published, else None."""
+    if geom is None or geom.isNull() or geom.isEmpty():
+        return (EMPTY_GEOMETRY, "")
+    if geom.isMultipart():
+        return (MULTIPART, "%d parts" % len(geom.asGeometryCollection()))
+    if not geom.isGeosValid():
+        return (INVALID_GEOMETRY, _validity_reason(geom))
+    return None
+
+
+def check_section(gpkg_path, trench, section):
+    """Problems that would stop a section from being published: dicts
+    {table, fid, context, code, detail}, like check_geopackage.
+
+    A section has no numbering rules: `context` is only a label. The checks are
+    the geometry ones, missing/duplicate uuid, and rows of another trench/section.
+    """
+    from qgis.core import QgsVectorLayer, NULL
+
+    problems = []
+
+    def add(table, fid, context, code, detail=""):
+        problems.append({"table": table, "fid": fid, "context": context,
+                         "code": code, "detail": detail})
+
+    for _, table, _attrs in SECTION_SPEC:
+        layer = QgsVectorLayer("%s|layername=%s" % (gpkg_path, table), table, "ogr")
+        if not layer.isValid():
+            add(table, None, None, MISSING_TABLE)
+            continue
+        names = {f.name() for f in layer.fields()}
+        seen = {}
+        for feat in layer.getFeatures():
+            fid = feat.id()
+            ctx = feat["context"] if "context" in names else None
+            ctx = None if ctx in (None, NULL) else str(ctx).strip()
+
+            uid = feat["uuid"] if "uuid" in names else None
+            if uid in (None, NULL) or not str(uid).strip():
+                add(table, fid, ctx, MISSING_UUID)
+            else:
+                uid = str(uid).strip().lower()
+                if uid in seen:
+                    add(table, fid, ctx, DUPLICATE_UUID, "same uuid as feature %s" % seen[uid])
+                seen.setdefault(uid, fid)
+
+            for column, code, expected in (("trench", FOREIGN_TRENCH, trench),
+                                           ("section", FOREIGN_SECTION, section)):
+                if column in names:
+                    v = feat[column]
+                    if v not in (None, NULL) and str(v).strip() and str(v).strip() != expected:
+                        add(table, fid, ctx, code, str(v).strip())
+
+            bad = geometry_problem(feat.geometry())
+            if bad:
+                add(table, fid, ctx, *bad)
     return problems
 
 
@@ -137,6 +192,7 @@ def format_problems(problems, limit=50):
         FOREIGN_TRENCH: "belongs to another trench", MISSING_TABLE: "layer missing",
         CONTEXT_PATTERN: "context number does not follow the trench numbering",
         CONTEXT_OTHER_TRENCH: "context number already used in another trench",
+        FOREIGN_SECTION: "belongs to another section",
     }
     lines = []
     for p in problems[:limit]:

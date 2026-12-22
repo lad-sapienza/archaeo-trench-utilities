@@ -110,7 +110,7 @@ def main():
         s = central_admin.repository_state("atu_admin")
         check("no schema gis: not installed, problem reported",
               s["installed"] is False and s["problem"] and s["problem"][0] == "ATU_NO_GIS_SCHEMA", s.get("problem"))
-        check("bundled script has a revision", central_admin.bundled_revision() == "4", central_admin.bundled_revision())
+        check("bundled script has a revision", central_admin.bundled_revision() == "5", central_admin.bundled_revision())
         central.set_connection_name("atu_admin")
         from archaeotrench_utilities.dialog_central_admin import CentralAdminDialog
         dlg = CentralAdminDialog(None)
@@ -137,7 +137,7 @@ def main():
         # --- a role provisioned like bdus-ops (USAGE+CREATE on gis, nothing else) installs -----------------
         res, e = err_of(central_admin.install, "atu_owner", "2026-12-20")
         check("role with USAGE+CREATE on gis installs", res and res["state"]["installed"]
-              and res["state"]["script_revision"] == "4", e)
+              and res["state"]["script_revision"] == "5", e)
         res, e = err_of(central_admin.register_trench, "atu_owner", "T1", "caj")
         check("…and registers trenches", res is not None, e)
         check("…it still cannot create schemas",
@@ -156,7 +156,7 @@ def main():
         st_ = res["state"] if res else {}
         check("meta: schema_version, template_commit and script_revision written",
               st_.get("schema_version") == "2026-12-20" and st_.get("template_commit") == "abc1234"
-              and st_.get("script_revision") == "4" and not central_admin.needs_update(st_), st_)
+              and st_.get("script_revision") == "5" and not central_admin.needs_update(st_), st_)
         rc, out, _ = psql("select string_agg(proname, ',' order by proname) from pg_proc p join pg_namespace n "
                           "on n.oid=p.pronamespace where nspname='gis' and proname in "
                           "('publish_trench','download_trench','take_trench','release_trench','trench_status')", "site_db")

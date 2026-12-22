@@ -7,7 +7,7 @@ from pathlib import Path
 from qgis.PyQt.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
-    QVBoxLayout, QComboBox, QCheckBox,
+    QVBoxLayout, QCheckBox,
 )
 
 from . import deploy as deploy_mod
@@ -39,10 +39,6 @@ class DeployDialog(QDialog):
         self._operator_edit = QLineEdit()
         self._operator_edit.setPlaceholderText("Your name")
         form.addRow("Operator:", self._operator_edit)
-
-        self._type_combo = QComboBox()
-        self._type_combo.addItems(["plan", "section"])
-        form.addRow("Project type:", self._type_combo)
 
         # Output folder row
         folder_layout = QHBoxLayout()
@@ -79,7 +75,9 @@ class DeployDialog(QDialog):
         trench = self._trench_edit.text().strip()
         year = self._year_edit.text().strip()
         operator = self._operator_edit.text().strip()
-        project_type = self._type_combo.currentText()
+        # A trench project holds the plan; its sections are added later
+        # (Section Builder → New section…), each in its own GeoPackage.
+        project_type = "plan"
         folder = self._folder_edit.text().strip()
 
         if not trench:

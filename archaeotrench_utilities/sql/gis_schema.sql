@@ -1,5 +1,6 @@
 -- ArchaeoTrench Utilities — central repository, in the schema `gis`.
 -- PROTOTYPE: publish / download / soft lock only (no RLS, history, BraDypUS views yet).
+-- Two kinds of unit: the trench (plan) and its sections, keyed by (trench, section).
 --
 -- Installed by the plugin (Central repository → Set up repository…), which first checks the
 -- preconditions below, or with:  psql -d <database> -f gis_schema.sql
@@ -13,10 +14,11 @@
 -- Safe to run again: everything is "create if missing" / "create or replace"; it never drops
 -- anything and never touches other schemas (e.g. the BraDypUS tables). Objects already created
 -- by another role can only be changed by that role (or a superuser).
--- gis.meta.schema_version must equal the template's template_version, or publishing is
--- refused: the plugin writes it at install time. 'template_commit' is optional.
+-- gis.meta.schema_version must equal the plan template's template_version, and
+-- gis.meta.section_schema_version the section template's, or publishing is refused: the plugin
+-- writes them at install time. 'template_commit' is optional.
 --
--- script_revision: 4
+-- script_revision: 5
 
 CREATE TABLE IF NOT EXISTS gis.meta (key text PRIMARY KEY, value text NOT NULL);
 
@@ -474,6 +476,372 @@ BEGIN
         'template_commit', (SELECT value FROM gis.meta WHERE key = 'template_commit'));
 END $$;
 
+-- ---------------------------------------------------------------------------
+-- Sections
+-- ---------------------------------------------------------------------------
+-- A trench (which can also be a tomb or a site) has any number of sections. A section is a unit of
+-- its own: key (trench, section), its own revision, fingerprint and soft lock, published and
+-- downloaded independently of the trench plan. The section name is free text but a strong
+-- identifier: unique within its trench ignoring case, and checked here as the plugin checks it.
+--
+-- Section-space tables (sec_contexts, sec_detail, sec_limits, sb_section_ln, sb_section_elevations,
+-- sb_section_plg) hold LOCAL 2D coordinates (x = distance along the section, y = elevation): they
+-- are not georeferenced, so their geometry has SRID 0 and must never be mixed with the plan tables
+-- in spatial queries. sb_section_line and sb_annotations are plan coordinates (6870).
+-- Section features take no part in gis.context_owner: a section `context` is only a label.
+
+ALTER TABLE gis.trenches ADD COLUMN IF NOT EXISTS sec_pattern text;   -- POSIX regex for section names; NULL = free
+
+CREATE TABLE IF NOT EXISTS gis.sections (
+    trench      text NOT NULL REFERENCES gis.trenches ON UPDATE CASCADE,
+    section     text NOT NULL,
+    label       text,
+    orientation text,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    created_by  text NOT NULL DEFAULT current_user,
+    PRIMARY KEY (trench, section)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sections_name_ci_idx ON gis.sections (trench, lower(section));
+
+CREATE TABLE IF NOT EXISTS gis.section_revisions (
+    trench         text NOT NULL,
+    section        text NOT NULL,
+    revision       integer NOT NULL DEFAULT 0,
+    fingerprint    text,
+    schema_version text,
+    published_at   timestamptz,
+    published_by   text,
+    PRIMARY KEY (trench, section),
+    FOREIGN KEY (trench, section) REFERENCES gis.sections ON UPDATE CASCADE
+);
+
+-- Soft lock, same meaning as gis.trench_locks: informative, never blocks publish or download.
+CREATE TABLE IF NOT EXISTS gis.section_locks (
+    trench  text NOT NULL,
+    section text NOT NULL,
+    held_by text NOT NULL DEFAULT current_user,
+    held_at timestamptz NOT NULL DEFAULT now(),
+    note    text,
+    PRIMARY KEY (trench, section),
+    FOREIGN KEY (trench, section) REFERENCES gis.sections ON UPDATE CASCADE ON DELETE CASCADE
+);
+
+-- Publications of a section share the log of the trenches (column `section` NULL = a trench).
+ALTER TABLE gis.publications ADD COLUMN IF NOT EXISTS section text;
+
+-- Central table names, in payload order (the plugin maps them to the GeoPackage tables).
+CREATE OR REPLACE FUNCTION gis.section_tables() RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+    SELECT ARRAY['sec_contexts','sec_detail','sec_limits','sb_section_line','sb_annotations',
+                 'sb_section_ln','sb_section_elevations','sb_section_plg']
+$$;
+
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT * FROM (VALUES
+        ('sec_contexts',          'context text, context_type text',                         'Polygon',    0),
+        ('sec_detail',            'material text',                                           'Polygon',    0),
+        ('sec_limits',            '',                                                        'LineString', 0),
+        ('sb_section_line',       'id integer',                                              'LineString', 6870),
+        ('sb_annotations',        'part text, dem_layer text, exclude integer, label text',  'LineString', 6870),
+        ('sb_section_ln',         'part text, dem_source text, label text',                  'LineString', 0),
+        ('sb_section_elevations', 'elev double precision, label text',                       'Point',      0),
+        ('sb_section_plg',        'part text, label text',                                   'Polygon',    0)
+    ) AS v(name, attrs, gtype, srid) LOOP
+        EXECUTE format(
+            'CREATE TABLE IF NOT EXISTS gis.%I (
+                uuid uuid PRIMARY KEY,
+                trench text NOT NULL,
+                section text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                created_by text NOT NULL DEFAULT current_user,
+                updated_at timestamptz, updated_by text,
+                %s
+                geom geometry(%s, %s) NOT NULL,
+                FOREIGN KEY (trench, section) REFERENCES gis.sections ON UPDATE CASCADE)',
+            r.name, coalesce(nullif(r.attrs, '') || ', ', ''), r.gtype, r.srid);
+        EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON gis.%I USING gist (geom)', r.name || '_geom_idx', r.name);
+        EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON gis.%I (trench, section)', r.name || '_sec_idx', r.name);
+        EXECUTE format('DROP TRIGGER IF EXISTS atu_checks ON gis.%I', r.name);
+        EXECUTE format('CREATE TRIGGER atu_checks BEFORE INSERT OR UPDATE ON gis.%I
+                        FOR EACH ROW EXECUTE FUNCTION gis.tg_checks()', r.name);
+    END LOOP;
+END $$;
+
+-- Register a section (idempotent) after checking the name. The trench must be registered.
+CREATE OR REPLACE FUNCTION gis.ensure_section(p_trench text, p_section text) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE v_pattern text; v_other text;
+BEGIN
+    SELECT sec_pattern INTO v_pattern FROM gis.trenches WHERE trench = p_trench;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
+            jsonb_build_object('trench', p_trench)::text;
+    END IF;
+    IF EXISTS (SELECT 1 FROM gis.sections WHERE trench = p_trench AND section = p_section) THEN
+        RETURN;
+    END IF;
+    IF p_section IS NULL OR p_section = '' OR p_section <> btrim(p_section) OR length(p_section) > 30
+       OR translate(p_section, E'\\/:*?"<>|', '') <> p_section
+       OR p_section ~ '[[:cntrl:]]' OR right(p_section, 1) = '.' THEN
+        RAISE EXCEPTION 'ATU_SECTION_NAME' USING DETAIL =
+            jsonb_build_object('trench', p_trench, 'section', p_section)::text;
+    END IF;
+    SELECT section INTO v_other FROM gis.sections
+     WHERE trench = p_trench AND lower(section) = lower(p_section);
+    IF FOUND THEN
+        RAISE EXCEPTION 'ATU_SECTION_NAME_CLASH' USING DETAIL = jsonb_build_object(
+            'trench', p_trench, 'section', p_section, 'other', v_other)::text;
+    END IF;
+    IF v_pattern IS NOT NULL AND p_section !~ ('^(' || v_pattern || ')$') THEN
+        RAISE EXCEPTION 'ATU_SECTION_PATTERN' USING DETAIL = jsonb_build_object(
+            'trench', p_trench, 'section', p_section, 'pattern', v_pattern)::text;
+    END IF;
+    INSERT INTO gis.sections (trench, section) VALUES (p_trench, p_section) ON CONFLICT DO NOTHING;
+END $$;
+
+-- One round-trip, one transaction, like publish_trench, for the section (p_trench, p_section).
+-- p_payload: {"<central table>": [{"uuid": "...", <attributes>, "geom": "<hex WKB>"}, ...], ...}
+CREATE OR REPLACE FUNCTION gis.publish_section(
+    p_trench         text,
+    p_section        text,
+    p_base_revision  integer,
+    p_fingerprint    text,
+    p_schema_version text,
+    p_payload        jsonb,
+    p_force          boolean DEFAULT false,
+    p_client         jsonb   DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+    v_tables  text[] := gis.section_tables();
+    v_t       text;
+    v_cols    text;
+    v_set     text;
+    v_old     text;
+    v_new     text;
+    v_rev     gis.section_revisions%ROWTYPE;
+    v_central text;
+    v_n_ins   int; v_n_upd int; v_n_del int;
+    v_counts  jsonb := '{}'::jsonb;
+    v_total   int := 0;
+    v_bad     record;
+    v_lock    jsonb;
+BEGIN
+    SELECT value INTO v_central FROM gis.meta WHERE key = 'section_schema_version';
+    IF v_central IS DISTINCT FROM p_schema_version THEN
+        RAISE EXCEPTION 'ATU_SCHEMA_MISMATCH' USING DETAIL =
+            jsonb_build_object('local', p_schema_version, 'central', v_central)::text;
+    END IF;
+
+    FOREACH v_t IN ARRAY v_tables LOOP
+        IF jsonb_typeof(p_payload -> v_t) IS DISTINCT FROM 'array' THEN
+            RAISE EXCEPTION 'ATU_PAYLOAD_INCOMPLETE' USING DETAIL =
+                jsonb_build_object('table', v_t)::text;
+        END IF;
+    END LOOP;
+
+    PERFORM gis.ensure_section(p_trench, p_section);
+
+    INSERT INTO gis.section_revisions (trench, section) VALUES (p_trench, p_section) ON CONFLICT DO NOTHING;
+    SELECT * INTO v_rev FROM gis.section_revisions WHERE trench = p_trench AND section = p_section FOR UPDATE;
+    IF v_rev.revision <> p_base_revision AND NOT p_force THEN
+        RAISE EXCEPTION 'ATU_SECTION_REVISION_CONFLICT' USING DETAIL = jsonb_build_object(
+            'trench', p_trench, 'section', p_section, 'revision', v_rev.revision,
+            'published_at', v_rev.published_at, 'published_by', v_rev.published_by)::text;
+    END IF;
+
+    FOREACH v_t IN ARRAY v_tables LOOP
+        SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position),
+               string_agg(format('%1$I = EXCLUDED.%1$I', column_name), ', ' ORDER BY ordinal_position),
+               string_agg('t.' || quote_ident(column_name), ', ' ORDER BY ordinal_position),
+               string_agg('EXCLUDED.' || quote_ident(column_name), ', ' ORDER BY ordinal_position)
+          INTO v_cols, v_set, v_old, v_new
+          FROM information_schema.columns
+         WHERE table_schema = 'gis' AND table_name = v_t
+           AND column_name NOT IN ('uuid','trench','section','created_at','created_by','updated_at','updated_by');
+
+        EXECUTE format('CREATE TEMP TABLE _atu_stg ON COMMIT DROP AS
+                        SELECT * FROM jsonb_populate_recordset(NULL::gis.%I, $1)', v_t)
+          USING p_payload -> v_t;
+
+        IF EXISTS (SELECT 1 FROM _atu_stg WHERE uuid IS NULL) THEN
+            RAISE EXCEPTION 'ATU_MISSING_UUID' USING DETAIL = jsonb_build_object('table', v_t)::text;
+        END IF;
+        SELECT uuid INTO v_bad FROM _atu_stg GROUP BY uuid HAVING count(*) > 1 LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION 'ATU_DUPLICATE_UUID' USING DETAIL =
+                jsonb_build_object('table', v_t, 'uuid', v_bad.uuid)::text;
+        END IF;
+
+        EXECUTE format('SELECT s.uuid, t.trench AS other, t.section AS other_section FROM _atu_stg s
+                        JOIN gis.%I t USING (uuid) WHERE (t.trench, t.section) <> ($1, $2) LIMIT 1', v_t)
+          INTO v_bad USING p_trench, p_section;
+        IF v_bad.uuid IS NOT NULL THEN
+            RAISE EXCEPTION 'ATU_UUID_OTHER_SECTION' USING DETAIL = jsonb_build_object(
+                'table', v_t, 'uuid', v_bad.uuid, 'other', v_bad.other,
+                'other_section', v_bad.other_section)::text;
+        END IF;
+
+        EXECUTE format(
+          'WITH u AS (
+             INSERT INTO gis.%1$I AS t (uuid, trench, section, %2$s)
+             SELECT uuid, $1, $2, %2$s FROM _atu_stg
+             ON CONFLICT (uuid) DO UPDATE SET %3$s
+             WHERE (%4$s) IS DISTINCT FROM (%5$s)
+             RETURNING (xmax = 0) AS ins)
+           SELECT count(*) FILTER (WHERE ins), count(*) FILTER (WHERE NOT ins) FROM u',
+          v_t, v_cols, v_set, v_old, v_new)
+          INTO v_n_ins, v_n_upd USING p_trench, p_section;
+
+        EXECUTE format('WITH d AS (DELETE FROM gis.%I t WHERE t.trench = $1 AND t.section = $2
+                          AND NOT EXISTS (SELECT 1 FROM _atu_stg s WHERE s.uuid = t.uuid)
+                          RETURNING 1) SELECT count(*) FROM d', v_t)
+          INTO v_n_del USING p_trench, p_section;
+
+        v_counts := v_counts || jsonb_build_object(v_t, jsonb_build_object(
+            'inserted', v_n_ins, 'updated', v_n_upd, 'deleted', v_n_del));
+        v_total := v_total + v_n_ins + v_n_upd + v_n_del;
+        DROP TABLE _atu_stg;
+    END LOOP;
+
+    SELECT jsonb_build_object('held_by', held_by, 'held_at', held_at, 'note', note) INTO v_lock
+      FROM gis.section_locks WHERE trench = p_trench AND section = p_section AND held_by <> current_user;
+
+    IF v_total = 0 THEN
+        RETURN jsonb_build_object('revision', v_rev.revision, 'changed', false,
+                                  'counts', v_counts, 'lock', v_lock);
+    END IF;
+
+    UPDATE gis.section_revisions
+       SET revision = v_rev.revision + 1, fingerprint = p_fingerprint,
+           schema_version = p_schema_version, published_at = now(), published_by = current_user
+     WHERE trench = p_trench AND section = p_section;
+    INSERT INTO gis.publications (trench, section, revision, fingerprint, counts, client)
+    VALUES (p_trench, p_section, v_rev.revision + 1, p_fingerprint, v_counts, p_client);
+
+    RETURN jsonb_build_object('revision', v_rev.revision + 1, 'changed', true,
+                              'counts', v_counts, 'lock', v_lock);
+END $$;
+
+-- Read side: the whole section as JSON, same shape as the publish payload, plus revision and
+-- fingerprint. Read only: it takes no lock and changes nothing.
+CREATE OR REPLACE FUNCTION gis.download_section(
+    p_trench         text,
+    p_section        text,
+    p_schema_version text
+) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_tables  text[] := gis.section_tables();
+    v_t       text;
+    v_cols    text;
+    v_central text;
+    v_rev     gis.section_revisions%ROWTYPE;
+    v_rows    jsonb;
+    v_out     jsonb := '{}'::jsonb;
+BEGIN
+    SELECT value INTO v_central FROM gis.meta WHERE key = 'section_schema_version';
+    IF v_central IS DISTINCT FROM p_schema_version THEN
+        RAISE EXCEPTION 'ATU_SCHEMA_MISMATCH' USING DETAIL =
+            jsonb_build_object('local', p_schema_version, 'central', v_central)::text;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM gis.trenches WHERE trench = p_trench) THEN
+        RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
+            jsonb_build_object('trench', p_trench)::text;
+    END IF;
+    SELECT * INTO v_rev FROM gis.section_revisions WHERE trench = p_trench AND section = p_section;
+    IF NOT FOUND OR v_rev.revision = 0 THEN
+        RAISE EXCEPTION 'ATU_SECTION_NOT_PUBLISHED' USING DETAIL =
+            jsonb_build_object('trench', p_trench, 'section', p_section)::text;
+    END IF;
+
+    FOREACH v_t IN ARRAY v_tables LOOP
+        SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+          INTO v_cols
+          FROM information_schema.columns
+         WHERE table_schema = 'gis' AND table_name = v_t
+           AND column_name NOT IN ('trench','section','geom','created_at','created_by','updated_at','updated_by');
+        EXECUTE format(
+          'SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.uuid), ''[]''::jsonb)
+             FROM (SELECT %s, upper(encode(ST_AsBinary(geom, ''NDR''), ''hex'')) AS geom
+                     FROM gis.%I WHERE trench = $1 AND section = $2) s', v_cols, v_t)
+          INTO v_rows USING p_trench, p_section;
+        v_out := v_out || jsonb_build_object(v_t, v_rows);
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'trench', p_trench, 'section', p_section, 'revision', v_rev.revision,
+        'fingerprint', v_rev.fingerprint, 'published_at', v_rev.published_at,
+        'published_by', v_rev.published_by, 'tables', v_out);
+END $$;
+
+-- Soft lock of a section. Taking registers the section when it is new (name checks apply).
+CREATE OR REPLACE FUNCTION gis.take_section(
+    p_trench text, p_section text, p_force boolean DEFAULT false, p_note text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE v gis.section_locks%ROWTYPE; v_prev text;
+BEGIN
+    PERFORM gis.ensure_section(p_trench, p_section);
+    INSERT INTO gis.section_locks (trench, section) VALUES (p_trench, p_section) ON CONFLICT DO NOTHING;
+    SELECT * INTO v FROM gis.section_locks WHERE trench = p_trench AND section = p_section FOR UPDATE;
+    IF v.held_by <> current_user THEN
+        IF NOT p_force THEN
+            RAISE EXCEPTION 'ATU_SECTION_LOCKED' USING DETAIL = jsonb_build_object(
+                'trench', p_trench, 'section', p_section, 'held_by', v.held_by,
+                'held_at', v.held_at, 'note', v.note)::text;
+        END IF;
+        v_prev := v.held_by;
+        UPDATE gis.section_locks SET held_by = current_user, held_at = now(), note = p_note
+         WHERE trench = p_trench AND section = p_section;
+    ELSE
+        UPDATE gis.section_locks SET note = coalesce(p_note, note)
+         WHERE trench = p_trench AND section = p_section;
+    END IF;
+    RETURN jsonb_build_object('taken', true, 'previous_holder', v_prev);
+END $$;
+
+CREATE OR REPLACE FUNCTION gis.release_section(p_trench text, p_section text, p_force boolean DEFAULT false)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE v gis.section_locks%ROWTYPE;
+BEGIN
+    SELECT * INTO v FROM gis.section_locks WHERE trench = p_trench AND section = p_section FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('released', false);
+    END IF;
+    IF v.held_by <> current_user AND NOT p_force THEN
+        RAISE EXCEPTION 'ATU_SECTION_LOCKED' USING DETAIL = jsonb_build_object(
+            'trench', p_trench, 'section', p_section, 'held_by', v.held_by,
+            'held_at', v.held_at, 'note', v.note)::text;
+    END IF;
+    DELETE FROM gis.section_locks WHERE trench = p_trench AND section = p_section;
+    RETURN jsonb_build_object('released', true, 'was_held_by', v.held_by);
+END $$;
+
+-- Read only, one call for the status dialog: a section that was never published has revision 0
+-- and registered = false (it is registered by its first publish or lock).
+CREATE OR REPLACE FUNCTION gis.section_status(p_trench text, p_section text)
+RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+DECLARE t gis.trenches%ROWTYPE; r gis.section_revisions%ROWTYPE; l gis.section_locks%ROWTYPE;
+BEGIN
+    SELECT * INTO t FROM gis.trenches WHERE trench = p_trench;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'ATU_UNKNOWN_TRENCH' USING DETAIL =
+            jsonb_build_object('trench', p_trench)::text;
+    END IF;
+    SELECT * INTO r FROM gis.section_revisions WHERE trench = p_trench AND section = p_section;
+    SELECT * INTO l FROM gis.section_locks WHERE trench = p_trench AND section = p_section;
+    RETURN jsonb_build_object(
+        'trench', p_trench, 'section', p_section, 'site', t.site, 'sec_pattern', t.sec_pattern,
+        'registered', EXISTS (SELECT 1 FROM gis.sections WHERE trench = p_trench AND section = p_section),
+        'revision', coalesce(r.revision, 0), 'published_at', r.published_at,
+        'published_by', r.published_by,
+        'lock', CASE WHEN l.trench IS NULL THEN NULL ELSE jsonb_build_object(
+            'held_by', l.held_by, 'held_at', l.held_at, 'note', l.note,
+            'mine', l.held_by = current_user) END,
+        'current_user', current_user,
+        'schema_version', (SELECT value FROM gis.meta WHERE key = 'section_schema_version'),
+        'template_commit', (SELECT value FROM gis.meta WHERE key = 'template_commit'));
+END $$;
+
 -- Which revision of this script is installed (the plugin compares it with its own copy).
-INSERT INTO gis.meta (key, value) VALUES ('script_revision', '4')
+INSERT INTO gis.meta (key, value) VALUES ('script_revision', '5')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;

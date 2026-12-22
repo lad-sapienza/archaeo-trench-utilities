@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from qgis.PyQt.QtWidgets import (
-    QDialog, QDialogButtonBox, QLabel, QMessageBox, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox, QVBoxLayout,
 )
 
 from .compat import BTN_OK, BTN_CANCEL, HORIZONTAL
-from .sb_project import PROJECT_VAR_SECTION_NAME
+from .dialog_sb_common import NO_SECTION_MESSAGE, SectionCombo
 
 
 class SbElevationsDialog(QDialog):
@@ -19,16 +19,11 @@ class SbElevationsDialog(QDialog):
         self._build_ui()
 
     def _build_ui(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-
         layout = QVBoxLayout(self)
-        self._section_name = QgsExpressionContextUtils.projectScope(
-            QgsProject.instance()
-        ).variable(PROJECT_VAR_SECTION_NAME)
-
-        layout.addWidget(QLabel(
-            f"Section: {self._section_name or '— not initialised —'}"
-        ))
+        form = QFormLayout()
+        self._section_combo = SectionCombo(self._iface)
+        form.addRow("Section:", self._section_combo)
+        layout.addLayout(form)
 
         info = QLabel(
             "Fills the 'elev' field of sb_section_elevations from the nearest "
@@ -48,24 +43,13 @@ class SbElevationsDialog(QDialog):
         layout.addWidget(buttons)
 
     def _on_ok(self):
-        from . import sb_project, sb_elevations
+        from . import sb_elevations
 
-        if not self._section_name:
-            QMessageBox.warning(
-                self, "No section",
-                "No section is initialised in this project.\n"
-                "Run 'Section Builder → New section…' first."
-            )
+        ref = self._section_combo.current_ref()
+        if ref is None:
+            QMessageBox.warning(self, "No section", NO_SECTION_MESSAGE)
             return
-
-        gpkg_path = sb_project.get_section_gpkg(self._section_name)
-        if gpkg_path is None:
-            QMessageBox.critical(
-                self, "GeoPackage not found",
-                "Could not locate the section GeoPackage.\n"
-                "Run 'Section Builder → New section…' first."
-            )
-            return
+        gpkg_path = ref.gpkg
 
         try:
             stats = sb_elevations.populate_labels(gpkg_path)

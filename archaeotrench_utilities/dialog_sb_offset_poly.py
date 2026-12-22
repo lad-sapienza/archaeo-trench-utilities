@@ -8,7 +8,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .compat import BTN_OK, BTN_CANCEL, HORIZONTAL
-from .sb_project import PROJECT_VAR_SECTION_NAME
+from .dialog_sb_common import NO_SECTION_MESSAGE, SectionCombo
 
 PROJECT_VAR_OFFSET = "sb_offset_poly_offset"
 
@@ -19,33 +19,16 @@ class SbOffsetPolyDialog(QDialog):
         self._iface = iface
         self.setWindowTitle("Section Builder — Create offset polygon")
         self.setMinimumWidth(400)
-        self._section_name: str | None = None
         self._build_ui()
 
     def _build_ui(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-        from .sb_generate import _open_table
-        from .sb_project import get_section_gpkg
-
         layout = QVBoxLayout(self)
-        scope = QgsExpressionContextUtils.projectScope(QgsProject.instance())
-        self._section_name = scope.variable(PROJECT_VAR_SECTION_NAME)
 
         form = QFormLayout()
-        form.addRow("Section:", QLabel(self._section_name or "— not initialised —"))
+        self._section_combo = SectionCombo(self._iface)
+        form.addRow("Section:", self._section_combo)
 
-        # Selection count
-        n_selected = 0
-        gpkg_path = get_section_gpkg(self._section_name)
-        if gpkg_path:
-            try:
-                ln_layer = _open_table(gpkg_path, "sb_section_ln")
-                n_selected = ln_layer.selectedFeatureCount()
-            except RuntimeError:
-                pass
-        self._sel_label = QLabel(
-            f"{n_selected} segment(s) selected in sb_section_ln"
-        )
+        self._sel_label = QLabel()
         form.addRow("Selection:", self._sel_label)
 
         self._offset_spin = QDoubleSpinBox()
@@ -54,12 +37,8 @@ class SbOffsetPolyDialog(QDialog):
         self._offset_spin.setSingleStep(0.1)
         self._offset_spin.setSuffix(" m")
         self._offset_spin.setValue(0.5)
-        saved = scope.variable(PROJECT_VAR_OFFSET)
-        if saved:
-            try:
-                self._offset_spin.setValue(float(saved))
-            except (ValueError, TypeError):
-                pass
+        self._section_combo.currentIndexChanged.connect(self._on_section_changed)
+        self._on_section_changed()
         form.addRow("Downward offset:", self._offset_spin)
         layout.addLayout(form)
 
@@ -79,27 +58,34 @@ class SbOffsetPolyDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def _on_section_changed(self, *_):
+        """Refresh the selection count and the saved offset of the selected section."""
+        from . import sections
+        from .sb_generate import _open_table
+
+        ref = self._section_combo.current_ref()
+        n_selected = 0
+        if ref is not None:
+            try:
+                n_selected = _open_table(ref.gpkg, "sb_section_ln").selectedFeatureCount()
+            except RuntimeError:
+                pass
+            saved = sections.get_setting(ref, PROJECT_VAR_OFFSET)
+            if saved:
+                try:
+                    self._offset_spin.setValue(float(saved))
+                except (ValueError, TypeError):
+                    pass
+        self._sel_label.setText(f"{n_selected} segment(s) selected in sb_section_ln")
+
     def _on_ok(self):
-        from qgis.core import QgsProject, QgsExpressionContextUtils
-        from . import sb_offset_poly
-        from .sb_project import get_section_gpkg
+        from . import sb_offset_poly, sections
 
-        if not self._section_name:
-            QMessageBox.warning(
-                self, "No section",
-                "No section is initialised in this project.\n"
-                "Run 'Section Builder → New section…' first."
-            )
+        ref = self._section_combo.current_ref()
+        if ref is None:
+            QMessageBox.warning(self, "No section", NO_SECTION_MESSAGE)
             return
-
-        gpkg_path = get_section_gpkg(self._section_name)
-        if gpkg_path is None:
-            QMessageBox.critical(
-                self, "GeoPackage not found",
-                "Could not locate the section GeoPackage.\n"
-                "Run 'Section Builder → New section…' first."
-            )
-            return
+        gpkg_path = ref.gpkg
 
         try:
             stats = sb_offset_poly.create_offset_polygons(
@@ -109,9 +95,7 @@ class SbOffsetPolyDialog(QDialog):
             QMessageBox.critical(self, "Error", str(exc))
             return
 
-        QgsExpressionContextUtils.setProjectVariable(
-            QgsProject.instance(), PROJECT_VAR_OFFSET,
-            str(self._offset_spin.value()))
+        sections.set_setting(ref, PROJECT_VAR_OFFSET, str(self._offset_spin.value()))
 
         msg = f"{stats['n_written']} polygon(s) written to sb_section_plg."
         if stats["n_skipped"]:

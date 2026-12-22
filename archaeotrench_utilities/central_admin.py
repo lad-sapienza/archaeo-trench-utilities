@@ -197,7 +197,19 @@ def repository_state(connection_name: str) -> dict:
           LEFT JOIN gis.trench_locks l USING (trench)
          ORDER BY t.trench""")
     state["trenches"] = [{"trench": r[0], "site": r[1], "ctx_pattern": r[2],
-                          "revision": int(r[3]), "lock": r[4]} for r in rows]
+                          "revision": int(r[3]), "lock": r[4], "sec_pattern": "", "sections": 0}
+                         for r in rows]
+    try:
+        rev = int(state["script_revision"] or 0)
+    except ValueError:
+        rev = 0
+    if rev >= 5:                 # servers installed before script revision 5 have no sections
+        extra = {r[0]: (r[1], int(r[2])) for r in central.execute_sql(connection_name, """
+            SELECT t.trench, coalesce(t.sec_pattern, ''),
+                   (SELECT count(*) FROM gis.sections s WHERE s.trench = t.trench)
+              FROM gis.trenches t""")}
+        for t in state["trenches"]:
+            t["sec_pattern"], t["sections"] = extra.get(t["trench"], ("", 0))
     return state
 
 
@@ -209,12 +221,15 @@ def needs_update(state: dict) -> bool:
 # Install / update
 # ---------------------------------------------------------------------------
 
-def install(connection_name: str, schema_version: str, template_commit: str | None = None) -> dict:
+def install(connection_name: str, schema_version: str, template_commit: str | None = None,
+            section_schema_version: str | None = None) -> dict:
     """Create or update the schema, then record the template version it follows.
 
     Runs the whole script in one call (the server executes it as one implicit
     transaction: it either completes or changes nothing), then writes
-    `schema_version` (and `template_commit` if given) into gis.meta.
+    `schema_version` (and `template_commit`, `section_schema_version` if given) into gis.meta.
+    `section_schema_version` is the section template's version: sections are refused
+    while it differs from the one a GeoPackage was built with.
     Raises CentralError; a refused permission is reported as such.
     """
     if not schema_version:
@@ -244,6 +259,9 @@ def install(connection_name: str, schema_version: str, template_commit: str | No
     if template_commit:
         stmt += ("; INSERT INTO gis.meta (key, value) VALUES ('template_commit', %s) "
                  "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value" % q(template_commit))
+    if section_schema_version:
+        stmt += ("; INSERT INTO gis.meta (key, value) VALUES ('section_schema_version', %s) "
+                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value" % q(section_schema_version))
     central.execute_sql(connection_name, stmt)
     after = repository_state(connection_name)
     return {"first_install": not before["installed"],
@@ -255,11 +273,13 @@ def install(connection_name: str, schema_version: str, template_commit: str | No
 # ---------------------------------------------------------------------------
 
 def register_trench(connection_name: str, trench: str, site: str = "", ctx_pattern: str = "",
-                    label: str = "") -> dict:
+                    label: str = "", sec_pattern: str | None = None) -> dict:
     """Register a trench, or update its site / numbering pattern / label.
 
     The numbering pattern is a POSIX regular expression matched against the whole
-    context number; it is tested on the server before being saved.
+    context number; it is tested on the server before being saved. `sec_pattern` is the
+    same for the names of the trench's sections: None leaves it unchanged, "" clears it
+    (it needs script revision 5 on the server).
     """
     trench = (trench or "").strip()
     if not trench:
@@ -272,6 +292,12 @@ def register_trench(connection_name: str, trench: str, site: str = "", ctx_patte
         except central.CentralError as e:
             raise central.CentralError("The numbering pattern is not a valid regular expression: %s"
                                        % e)
+    if sec_pattern:
+        try:
+            central.execute_sql(connection_name, "SELECT 'x' ~ %s" % q("^(" + sec_pattern + ")$"))
+        except central.CentralError as e:
+            raise central.CentralError("The section name pattern is not a valid regular expression: %s"
+                                       % e)
     nul = lambda v: q(v) if v else "NULL"
     existed = bool(central.execute_sql(
         connection_name, "SELECT 1 FROM gis.trenches WHERE trench = %s" % q(trench)))
@@ -279,4 +305,7 @@ def register_trench(connection_name: str, trench: str, site: str = "", ctx_patte
         "INSERT INTO gis.trenches (trench, label, site, ctx_pattern) VALUES (%s, %s, %s, %s) "
         "ON CONFLICT (trench) DO UPDATE SET label = EXCLUDED.label, site = EXCLUDED.site, "
         "ctx_pattern = EXCLUDED.ctx_pattern" % (q(trench), nul(label), nul(site), nul(ctx_pattern))))
+    if sec_pattern is not None:
+        central.execute_sql(connection_name, "UPDATE gis.trenches SET sec_pattern = %s WHERE trench = %s"
+                            % (nul(sec_pattern.strip()), q(trench)))
     return {"trench": trench, "updated": existed}

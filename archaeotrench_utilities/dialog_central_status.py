@@ -13,16 +13,18 @@ from qgis.PyQt.QtWidgets import (
 
 from .compat import BTN_CLOSE, BTN_ROLE_ACTION, HORIZONTAL, MSGBOX_NO, MSGBOX_YES
 from . import central
-from .central_widgets import ConnectionBar
+from . import central_section
+from .central_widgets import ConnectionBar, TargetPicker
 
 
 class CentralStatusDialog(QDialog):
     def __init__(self, iface, parent=None):
         super().__init__(parent)
         self._iface = iface
-        self.setWindowTitle("ArchaeoTrench — Trench status and lock")
+        self.setWindowTitle("ArchaeoTrench — Status and lock")
         self.setMinimumWidth(520)
-        self._gpkg = self._find_gpkg()
+        self._picker = TargetPicker(iface, self)
+        self._gpkg = self._picker.gpkg()
         self._build_ui()
         if self._gpkg and self._bar.connection():
             self._refresh()
@@ -36,8 +38,11 @@ class CentralStatusDialog(QDialog):
     def _build_ui(self):
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        self._trench = QLineEdit(central.project_trench(self._gpkg) if self._gpkg else "")
+        self._picker.changed.connect(self._on_target)
+        form.addRow("Unit:", self._picker)
+        self._trench = QLineEdit()
         form.addRow("Trench:", self._trench)
+        self._fill_trench()
         self._note = QLineEdit()
         self._note.setPlaceholderText("optional note shown to colleagues, e.g. 'surveying until Friday'")
         form.addRow("Note:", self._note)
@@ -58,14 +63,30 @@ class CentralStatusDialog(QDialog):
 
         buttons = QDialogButtonBox(BTN_CLOSE, HORIZONTAL, self)
         self._btn_refresh = buttons.addButton("Refresh", BTN_ROLE_ACTION)
-        self._btn_take = buttons.addButton("Take trench", BTN_ROLE_ACTION)
-        self._btn_release = buttons.addButton("Release trench", BTN_ROLE_ACTION)
+        self._btn_take = buttons.addButton("Take lock", BTN_ROLE_ACTION)
+        self._btn_release = buttons.addButton("Release lock", BTN_ROLE_ACTION)
         self._btn_refresh.clicked.connect(self._refresh)
         self._btn_take.clicked.connect(self._on_take)
         self._btn_release.clicked.connect(self._on_release)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._update_enabled()
+
+    def _fill_trench(self):
+        if self._picker.is_section():
+            self._trench.setText(self._picker.trench() or "")
+            self._trench.setReadOnly(True)
+        else:
+            self._trench.setReadOnly(False)
+            self._trench.setText(central.project_trench(self._gpkg) if self._gpkg else "")
+
+    def _on_target(self):
+        self._gpkg = self._picker.gpkg()
+        self._fill_trench()
+        if self._gpkg and self._bar.connection():
+            self._refresh()
+        else:
+            self._text.clear()
 
     def _update_enabled(self):
         if hasattr(self, "_btn_refresh"):
@@ -91,6 +112,8 @@ class CentralStatusDialog(QDialog):
         if not a:
             return
         trench, conn = a
+        if self._picker.is_section():
+            return self._refresh_section(trench, conn)
         try:
             st = central.trench_status(trench, conn)
         except central.CentralError as e:
@@ -124,15 +147,56 @@ class CentralStatusDialog(QDialog):
         lines.append("Connected as %s · central schema %s" % (st.get("current_user"), st.get("schema_version")))
         self._text.setPlainText("\n".join(lines))
 
+    def _refresh_section(self, trench, conn):
+        section = self._picker.section()
+        try:
+            st = central_section.section_status(trench, section, conn)
+        except central.CentralError as e:
+            self._text.setPlainText("Cannot read the status: %s" % e)
+            return
+        lines = ["Section %s of trench %s" % (section, trench)]
+        if st.get("sec_pattern"):
+            lines.append("Section names of this trench: %s" % st["sec_pattern"])
+        if not st.get("registered"):
+            lines.append("Not registered yet: the first publish (or lock) registers it.")
+        elif st["revision"]:
+            lines.append("Central revision %s, published by %s on %s" % (
+                st["revision"], st.get("published_by"), str(st.get("published_at"))[:16].replace("T", " ")))
+        else:
+            lines.append("Nothing published yet.")
+        if self._gpkg:
+            try:
+                ls = central_section.local_state(self._gpkg)
+                lines.append("This GeoPackage: based on revision %d, %s" % (
+                    ls["base_revision"],
+                    "local changes not published" if ls["dirty"] else "no local changes"))
+                if st["revision"] > ls["base_revision"]:
+                    lines.append("→ a newer central revision exists: download it before publishing.")
+            except Exception as e:  # noqa: BLE001
+                lines.append("This GeoPackage: cannot read (%s)" % e)
+        lock = st.get("lock")
+        if not lock:
+            lines.append("Lock: free")
+        elif lock.get("mine"):
+            lines.append("Lock: held by you since %s" % str(lock["held_at"])[:16].replace("T", " "))
+        else:
+            lines.append("Lock: %s" % central.lock_text(lock))
+        lines.append("Connected as %s · central section schema %s" % (st.get("current_user"), st.get("schema_version")))
+        self._text.setPlainText("\n".join(lines))
+
     def _on_take(self, force=False):
         a = self._args()
         if not a:
             return
         trench, conn = a
         try:
-            res = central.take_trench(trench, conn, force=force, note=self._note.text().strip() or None)
+            note = self._note.text().strip() or None
+            if self._picker.is_section():
+                res = central_section.take_section(trench, self._picker.section(), conn, force=force, note=note)
+            else:
+                res = central.take_trench(trench, conn, force=force, note=note)
         except central.CentralError as e:
-            if e.code == "ATU_LOCKED" and not force:
+            if e.code in ("ATU_LOCKED", "ATU_SECTION_LOCKED") and not force:
                 ans = QMessageBox.question(
                     self, "Take over?", "%s\n\nTake the trench anyway? They will see you took it." % e,
                     MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)
@@ -151,9 +215,12 @@ class CentralStatusDialog(QDialog):
             return
         trench, conn = a
         try:
-            central.release_trench(trench, conn, force=force)
+            if self._picker.is_section():
+                central_section.release_section(trench, self._picker.section(), conn, force=force)
+            else:
+                central.release_trench(trench, conn, force=force)
         except central.CentralError as e:
-            if e.code == "ATU_LOCKED" and not force:
+            if e.code in ("ATU_LOCKED", "ATU_SECTION_LOCKED") and not force:
                 ans = QMessageBox.question(
                     self, "Release anyway?", "%s\n\nRelease their lock anyway?" % e,
                     MSGBOX_YES | MSGBOX_NO, MSGBOX_NO)

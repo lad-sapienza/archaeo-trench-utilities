@@ -32,6 +32,24 @@ TABLES = {
 }
 TABLE_ORDER = ["contexts", "detail", "elev_change", "elevations", "limits"]
 
+# A unit of synchronisation is described by a *spec*: (central table, GeoPackage table,
+# attribute columns), in payload order. Payload and tables dicts are keyed by the
+# central table name. The plan of a trench and a section have one spec each.
+PLAN_SPEC = [(t, t, TABLES[t]) for t in TABLE_ORDER]
+
+# Section template tables → central tables (the three that would clash with the plan's get a
+# `sec_` prefix; sb_* keep their names). See gis_schema.sql.
+SECTION_SPEC = [
+    ("sec_contexts",          "contexts",              ["context", "context_type"]),
+    ("sec_detail",            "detail",                ["material"]),
+    ("sec_limits",            "limits",                []),
+    ("sb_section_line",       "sb_section_line",       ["id"]),
+    ("sb_annotations",        "sb_annotations",        ["part", "dem_layer", "exclude", "label"]),
+    ("sb_section_ln",         "sb_section_ln",         ["part", "dem_source", "label"]),
+    ("sb_section_elevations", "sb_section_elevations", ["elev", "label"]),
+    ("sb_section_plg",        "sb_section_plg",        ["part", "label"]),
+]
+
 _GEOM_CODES = {1: "Point", 2: "LineString", 3: "Polygon"}
 
 
@@ -183,7 +201,7 @@ def _geom_column(con, table):
 
 
 def read_trench(gpkg_path, trench, assign_missing_uuid=False):
-    """Read the five tables → ({table: [row dict, …]}, [problems]).
+    """Read the five plan tables → ({table: [row dict, …]}, [problems]).
 
     Row: {"uuid", <attributes>, "geom": hex WKB, "_hash_geom": rounded hex}.
     Missing attribute columns (older GeoPackages) are read as None.
@@ -191,17 +209,25 @@ def read_trench(gpkg_path, trench, assign_missing_uuid=False):
     trench/table/fid — only for tests on GeoPackages that predate the
     ``uuid`` column; real migration must write the uuids into the file.
     """
+    return read_features(gpkg_path, PLAN_SPEC, trench, assign_missing_uuid)
+
+
+def read_features(gpkg_path, spec, scope, assign_missing_uuid=False):
+    """Read the tables of a spec → ({central table: [row dict, …]}, [problems]).
+
+    `scope` only seeds the deterministic test uuids (the trench, or trench/section).
+    Problems name the GeoPackage table.
+    """
     tables, problems = {}, []
     con = sqlite3.connect("file:%s?mode=ro" % gpkg_path, uri=True)
     try:
-        for t in TABLE_ORDER:
+        for central, t, attrs in spec:
             cols = {r[1] for r in con.execute('PRAGMA table_info("%s")' % t)}
             if not cols:
-                tables[t] = []
+                tables[central] = []
                 problems.append((t, None, "table missing"))
                 continue
             gcol = _geom_column(con, t)
-            attrs = TABLES[t]
             sel = ['"fid"', '"%s"' % gcol]
             sel.append('"uuid"' if "uuid" in cols else "NULL")
             sel += ['"%s"' % a if a in cols else "NULL" for a in attrs]
@@ -211,7 +237,7 @@ def read_trench(gpkg_path, trench, assign_missing_uuid=False):
                 if not uid:
                     if assign_missing_uuid:
                         uid = str(_uuid.uuid5(_uuid.NAMESPACE_URL,
-                                              "atu/%s/%s/%s" % (trench, t, fid)))
+                                              "atu/%s/%s/%s" % (scope, t, fid)))
                     else:
                         problems.append((t, fid, "missing uuid"))
                         continue
@@ -225,7 +251,7 @@ def read_trench(gpkg_path, trench, assign_missing_uuid=False):
                 for a, v in zip(attrs, rec[3:]):
                     row[a] = v
                 rows.append(row)
-            tables[t] = rows
+            tables[central] = rows
     finally:
         con.close()
     return tables, problems
@@ -235,10 +261,10 @@ def read_trench(gpkg_path, trench, assign_missing_uuid=False):
 # Payload and fingerprint
 # ---------------------------------------------------------------------------
 
-def build_payload(tables):
-    """The JSON-able payload for gis.publish_trench (no private keys)."""
-    return {t: [{k: v for k, v in r.items() if not k.startswith("_")}
-                for r in tables[t]] for t in TABLE_ORDER}
+def build_payload(tables, spec=PLAN_SPEC):
+    """The JSON-able payload for gis.publish_trench / publish_section (no private keys)."""
+    return {c: [{k: v for k, v in r.items() if not k.startswith("_")}
+                for r in tables[c]] for c, _, _ in spec}
 
 
 def _norm(v):
@@ -247,11 +273,11 @@ def _norm(v):
     return v
 
 
-def fingerprint(tables):
+def fingerprint(tables, spec=PLAN_SPEC):
     """sha256 of a canonical JSON: fixed table order, rows by uuid, sorted keys,
     geometries rounded to COORD_DECIMALS."""
     h = hashlib.sha256()
-    for t in TABLE_ORDER:
+    for t in [c for c, _, _ in spec]:
         rows = []
         for r in sorted(tables[t], key=lambda r: r["uuid"]):
             d = {k: _norm(v) for k, v in r.items() if k not in ("geom", "_hash_geom")}

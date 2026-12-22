@@ -33,15 +33,37 @@ class LayerStatus:
     missing_columns: list = field(default_factory=list)   # [(name, sql_type)]
     style_qml:       Optional[Path] = None                # template QML path
     style_differs:   bool = False
+    gpkg:            str = ""                             # GeoPackage of the layer
+    project_type:    str = "plan"                         # plan | section (picks schema + styles)
 
 
-def available_style_sets(project_type: str) -> list[str]:
-    """Return sorted list of style set names available in the template for project_type."""
-    styles_root = git_manager.get_template_dir(project_type) / "styles"
-    if not styles_root.is_dir():
-        return [DEFAULT_STYLE_SET]
-    sets = sorted(d.name for d in styles_root.iterdir() if d.is_dir())
-    return sets or [DEFAULT_STYLE_SET]
+def available_style_sets(project_type) -> list[str]:
+    """Sorted style set names in the template; project_type may be one type or a list of them."""
+    types = [project_type] if isinstance(project_type, str) else list(project_type)
+    found: set = set()
+    for t in types:
+        styles_root = git_manager.get_template_dir(t) / "styles"
+        if styles_root.is_dir():
+            found.update(d.name for d in styles_root.iterdir() if d.is_dir())
+    return sorted(found) or [DEFAULT_STYLE_SET]
+
+
+def qml_index_for(project_type: str, style_set: str) -> dict:
+    """stem → QML path of a style set of one template type (empty if it has none)."""
+    styles_dir = git_manager.get_template_dir(project_type) / "styles" / style_set
+    return _build_qml_index(styles_dir) if styles_dir.is_dir() else {}
+
+
+def project_types(project=None) -> list[str]:
+    """Types (plan / section) of the plugin GeoPackages loaded in the project."""
+    from qgis.core import QgsProject
+    project = project or QgsProject.instance()
+    found = []
+    for gpkg in _project_gpkgs(project):
+        t = _read_meta(gpkg, "project_type") or "plan"
+        if t not in found:
+            found.append(t)
+    return found or ["plan"]
 
 
 def inspect_project(style_set: str = DEFAULT_STYLE_SET) -> tuple[list, str | None]:
@@ -54,35 +76,40 @@ def inspect_project(style_set: str = DEFAULT_STYLE_SET) -> tuple[list, str | Non
 
     project = QgsProject.instance()
 
-    # Locate the GeoPackage and derive project type
-    gpkg_path = _find_gpkg(project)
-    if not gpkg_path:
+    # A project can hold the trench plan and several sections: every layer is checked
+    # against the template of ITS GeoPackage (plan or section).
+    if not _project_gpkgs(project):
         return [], "No GeoPackage (vectors.gpkg) found in the current project."
 
-    project_type = _read_meta(gpkg_path, "project_type") or "plan"
-    schema_path = (
-        git_manager.get_template_dir(project_type) / "schema.sql"
-    )
-    if not schema_path.exists():
-        return [], f"Template schema not found: {schema_path}"
-
-    # Build lookup structures from the template
-    schema_layers = {ld['name'].lower(): ld for ld in schema_mod.parse_schema(str(schema_path))}
-    styles_dir = git_manager.get_template_dir(project_type) / "styles" / style_set
-    qml_index  = _build_qml_index(styles_dir) if styles_dir.is_dir() else {}
-
+    templates: dict = {}      # project_type → (schema_layers, qml_index) | error string
     statuses = []
+    error = None
 
     for layer in project.mapLayers().values():
         if not isinstance(layer, QgsVectorLayer):
             continue
-
-        table_name = _layer_table_name(layer)
-        if not table_name or table_name.lower() not in schema_layers:
+        gpkg_path = layer.source().split("|")[0]
+        if not gpkg_path.lower().endswith(".gpkg"):
             continue
-
-        key = table_name.lower()
-        layer_def = schema_layers[key]
+        table_name = _layer_table_name(layer)
+        if not table_name:
+            continue
+        project_type = _read_meta(gpkg_path, "project_type") or "plan"
+        if project_type not in templates:
+            schema_path = git_manager.get_template_dir(project_type) / "schema.sql"
+            if schema_path.exists():
+                templates[project_type] = (
+                    {ld['name'].lower(): ld for ld in schema_mod.parse_schema(str(schema_path))},
+                    qml_index_for(project_type, style_set))
+            else:
+                templates[project_type] = None
+                error = f"Template schema not found: {schema_path}"
+        if templates[project_type] is None:
+            continue
+        schema_layers, qml_index = templates[project_type]
+        if table_name.lower() not in schema_layers:
+            continue
+        layer_def = schema_layers[table_name.lower()]
 
         # Schema diff: find columns present in schema.sql but not in the GPKG
         geom_col = layer_def.get('geometry_column', 'geom')
@@ -95,7 +122,6 @@ def inspect_project(style_set: str = DEFAULT_STYLE_SET) -> tuple[list, str | Non
 
         # Style diff: match a template QML to this layer
         qml = _match_qml(layer.name(), qml_index)
-        style_differs = qml is not None  # always offer template style as an option
 
         statuses.append(LayerStatus(
             layer_id=layer.id(),
@@ -103,8 +129,13 @@ def inspect_project(style_set: str = DEFAULT_STYLE_SET) -> tuple[list, str | Non
             table_name=table_name,
             missing_columns=missing,
             style_qml=qml,
-            style_differs=style_differs,
+            style_differs=qml is not None,  # always offer template style as an option
+            gpkg=gpkg_path,
+            project_type=project_type,
         ))
+
+    if not statuses and error:
+        return [], error
 
     return statuses, None
 
@@ -125,42 +156,54 @@ def sync_layers(
     Returns (success, summary_message).
     """
     from qgis.core import QgsProject, QgsVectorLayer
+    from .deploy import write_setting
+    from datetime import date as _date
 
     project = QgsProject.instance()
-    gpkg_path = _find_gpkg(project)
-    if not gpkg_path:
+    if not _project_gpkgs(project):
         return False, "No GeoPackage found in the current project."
 
-    project_type = _read_meta(gpkg_path, "project_type") or "plan"
-    schema_path = (
-        git_manager.get_template_dir(project_type) / "schema.sql"
-    )
-    schema_layers = {ld['name'].lower(): ld for ld in schema_mod.parse_schema(str(schema_path))}
-    styles_dir = git_manager.get_template_dir(project_type) / "styles" / style_set
-    qml_index  = _build_qml_index(styles_dir) if styles_dir.is_dir() else {}
-
+    templates: dict = {}      # project_type → (schema_layers, qml_index, schema_path)
     id_set = set(layer_ids)
     schema_changes = []
     style_changes  = []
     errors         = []
     synced_tables: set = set()
+    touched: dict = {}        # gpkg → project_type
 
     for layer in project.mapLayers().values():
         if layer.id() not in id_set:
             continue
         if not isinstance(layer, QgsVectorLayer):
             continue
-
+        gpkg_path = layer.source().split("|")[0]
         table_name = _layer_table_name(layer)
-        if not table_name or table_name.lower() not in schema_layers:
+        if not table_name or not gpkg_path.lower().endswith(".gpkg"):
             continue
+        project_type = _read_meta(gpkg_path, "project_type") or "plan"
+        if project_type not in templates:
+            schema_path = git_manager.get_template_dir(project_type) / "schema.sql"
+            if not schema_path.exists():
+                errors.append(f"template schema not found: {schema_path}")
+                templates[project_type] = None
+            else:
+                templates[project_type] = (
+                    {ld['name'].lower(): ld for ld in schema_mod.parse_schema(str(schema_path))},
+                    qml_index_for(project_type, style_set), schema_path)
+        if templates[project_type] is None:
+            continue
+        schema_layers, qml_index, schema_path = templates[project_type]
+        if table_name.lower() not in schema_layers:
+            continue
+        touched[gpkg_path] = (project_type, schema_path)
 
         layer_def = schema_layers[table_name.lower()]
         geom_col  = layer_def.get('geometry_column', 'geom')
 
-        # --- Schema: ALTER TABLE for each missing column (once per table) ---
-        if table_name.lower() not in synced_tables:
-            synced_tables.add(table_name.lower())
+        # --- Schema: ALTER TABLE for each missing column (once per table and GeoPackage) ---
+        key = (gpkg_path, table_name.lower())
+        if key not in synced_tables:
+            synced_tables.add(key)
             existing_cols = _gpkg_columns(gpkg_path, table_name, exclude={geom_col, 'fid'})
             added_cols = []
             con = sqlite3.connect(gpkg_path)
@@ -172,9 +215,9 @@ def sync_layers(
                             f"ADD COLUMN {f['name']} {f['sql_type']}"
                         )
                         added_cols.append(f"{f['name']} {f['sql_type']}")
-                        schema_changes.append(
-                            f"{table_name}: + {f['name']} {f['sql_type']}"
-                        )
+                        where = (f"{Path(gpkg_path).name} / {table_name}"
+                                 if project_type == "section" else table_name)
+                        schema_changes.append(f"{where}: + {f['name']} {f['sql_type']}")
                 con.commit()
             except Exception as exc:
                 errors.append(f"{table_name} schema: {exc}")
@@ -186,7 +229,8 @@ def sync_layers(
             if added_cols:
                 for lyr in project.mapLayers().values():
                     if isinstance(lyr, QgsVectorLayer):
-                        if (_layer_table_name(lyr) or "").lower() == table_name.lower():
+                        if ((_layer_table_name(lyr) or "").lower() == table_name.lower()
+                                and lyr.source().split("|")[0] == gpkg_path):
                             lyr.updateFields()
 
         # --- Style: load template QML (override takes precedence over auto-match) ---
@@ -197,24 +241,28 @@ def sync_layers(
         if qml:
             try:
                 layer.loadNamedStyle(str(qml))
+                if project_type == "section":
+                    # loading a QML wipes the identity defaults of section layers
+                    from . import sections
+                    sections.apply_identity_defaults(layer)
                 layer.triggerRepaint()
                 style_changes.append(layer.name())
             except Exception as exc:
                 errors.append(f"{layer.name()} style: {exc}")
 
-    from .deploy import write_setting
-    from datetime import date as _date
-    version = schema_mod.get_template_version(str(schema_path))
-    if version:
-        write_setting(gpkg_path, "template_version", version)
-    write_setting(gpkg_path, "last_sync_date", _date.today().isoformat())
+    for gpkg_path, (project_type, schema_path) in touched.items():
+        version = schema_mod.get_template_version(str(schema_path))
+        if version:
+            write_setting(gpkg_path, "template_version", version)
+        write_setting(gpkg_path, "last_sync_date", _date.today().isoformat())
 
     # A trench-local styles/ copy (made by older deploys) takes priority over
     # the template whenever the plugin applies styles (switch style set, add
     # context), shadowing template updates. Move it out of the way as a backup.
     style_note = None
-    local_styles = Path(gpkg_path).parent / "styles"
-    if local_styles.is_dir():
+    plan_gpkgs = [g for g, (t, _p) in touched.items() if t == "plan"]
+    local_styles = Path(plan_gpkgs[0]).parent / "styles" if plan_gpkgs else None
+    if local_styles is not None and local_styles.is_dir():
         backup = local_styles.with_name(
             f"styles_backup_{_date.today().isoformat()}")
         n = 1
@@ -276,6 +324,20 @@ def _find_gpkg(project) -> str | None:
         if source.endswith(".gpkg"):
             return source
     return None
+
+
+def _project_gpkgs(project) -> list[str]:
+    """GeoPackages of the project that carry plugin settings (trench plan and sections)."""
+    from qgis.core import QgsVectorLayer
+    out: list[str] = []
+    for layer in project.mapLayers().values():
+        if not isinstance(layer, QgsVectorLayer):
+            continue
+        source = layer.source().split("|")[0]
+        if source.lower().endswith(".gpkg") and source not in out and Path(source).exists():
+            if _read_meta(source, "project_type") or Path(source).name == "vectors.gpkg":
+                out.append(source)
+    return out
 
 
 def _layer_table_name(layer) -> str | None:

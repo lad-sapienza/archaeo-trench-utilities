@@ -275,20 +275,30 @@ def _open_layer(gpkg_path: Path, table_name: str, display_name: str) -> QgsVecto
     return layer
 
 
-def configure_annotations_widget(gpkg_path: Path) -> None:
-    """Update the dem_layer ValueMap on the sb_annotations layer.
-
-    Reads sb_registered_dems project variable and configures the editor
-    widget so that editing dem_layer shows a dropdown of registered DEMs.
-    Called after init and after Manage DEMs… saves a new list.
-    """
-    project = QgsProject.instance()
-    raw = QgsExpressionContextUtils.projectScope(project).variable(
-        PROJECT_VAR_REGISTERED_DEMS)
+def registered_dems(ref) -> list:
+    """DEM layer names registered for a section (see sections.get_setting)."""
+    from . import sections
+    raw = sections.get_setting(ref, PROJECT_VAR_REGISTERED_DEMS)
     try:
-        dem_names = json.loads(raw) if raw else []
+        names = json.loads(raw) if raw else []
     except (ValueError, TypeError):
-        dem_names = []
+        names = []
+    return [n for n in names if isinstance(n, str)]
+
+
+def configure_annotations_widget(gpkg_path: Path, dem_names: list | None = None) -> None:
+    """Update the dem_layer ValueMap on the sb_annotations layer of a section.
+
+    Configures the editor widget so that editing dem_layer shows a dropdown of
+    the section's registered DEMs. Called after init and after Manage DEMs…
+    saves a new list; `dem_names` None reads the section's own setting.
+    """
+    from . import sections
+
+    project = QgsProject.instance()
+    if dem_names is None:
+        ref = next((r for r in sections.list_sections(project) if r.gpkg == gpkg_path), None)
+        dem_names = registered_dems(ref) if ref else []
 
     for layer in project.mapLayers().values():
         if not isinstance(layer, QgsVectorLayer):
@@ -308,7 +318,15 @@ def _add_layers_to_project(
     section_name: str,
     project: QgsProject,
 ) -> None:
-    """Insert a layer group and populate it with sb_* layers."""
+    """Insert a layer group and populate it with the section's layers.
+
+    Every layer is named "<base> · <section>" so that several sections in one
+    project stay distinguishable (attribute tables, selection dialogs).
+    A section created from the template also has its drawing layers
+    (limits, contexts, detail), styled by the section template.
+    """
+    from . import sections
+
     root = project.layerTreeRoot()
     section_group = root.insertGroup(0, f"Section — {section_name}")
     plan_sub    = section_group.addGroup("Plan")
@@ -319,13 +337,26 @@ def _add_layers_to_project(
         ("sb_annotations",        "Annotations",       plan_sub),
         ("sb_section_ln",         "Section segments",  section_sub),
         ("sb_section_elevations", "Elevation labels",  section_sub),
-        ("sb_section_plg",        "Interpreted areas", section_sub),
     ]
+    template_specs = []
+    if sections.section_info(gpkg_path):
+        # Draw order, top to bottom: limits above the profiles, polygons below.
+        layer_specs.insert(2, ("limits", "Limits", section_sub))
+        layer_specs += [
+            ("detail",   "Detail",   section_sub),
+            ("contexts", "Contexts", section_sub),
+        ]
+        template_specs = ["limits", "detail", "contexts"]
+    layer_specs.append(("sb_section_plg", "Interpreted areas", section_sub))
 
     ann_layer = None
     for table_name, display_name, group in layer_specs:
-        layer = _open_layer(gpkg_path, table_name, display_name)
-        _apply_style(layer, table_name)
+        layer = _open_layer(gpkg_path, table_name, f"{display_name} · {section_name}")
+        if table_name in template_specs:
+            sections.apply_template_style(layer)
+        else:
+            _apply_style(layer, table_name)
+            sections.apply_identity_defaults(layer)
         project.addMapLayer(layer, False)
         group.addLayer(layer)
         if table_name == "sb_annotations":
@@ -388,3 +419,40 @@ def get_section_gpkg(section_name: str | None = None) -> Path | None:
 
     candidate = Path(project_file).parent / f"{section_name}.gpkg"
     return candidate if candidate.exists() else None
+
+
+def add_trench_section(trench_context: dict, section_name: str) -> Path:
+    """Create a new section of the project's trench and add it to the project.
+
+    `trench_context` comes from sections.trench_context(). The section is its own
+    GeoPackage created from the section template in `{trench folder}/sections/`;
+    its tables already exist (empty), so nothing is dropped or recreated.
+    Raises ValueError / FileExistsError / FileNotFoundError with a user-facing message.
+    """
+    from . import sections
+
+    gpkg_path = sections.create_section(
+        trench_context["dir"], trench_context["trench"], section_name,
+        trench_context.get("operator", ""),
+    )
+    return load_section(gpkg_path)
+
+
+def load_section(gpkg_path: Path) -> Path:
+    """Add the layers of an existing section GeoPackage to the project.
+
+    Raises RuntimeError if the file is not a section of this plugin or is
+    already loaded.
+    """
+    from . import sections
+
+    info = sections.section_info(gpkg_path)
+    if info is None:
+        raise RuntimeError(f"{gpkg_path} is not a section GeoPackage.")
+    project = QgsProject.instance()
+    if any(r.gpkg == gpkg_path for r in sections.list_sections(project)):
+        raise RuntimeError(f"Section “{info[1]}” is already in the project.")
+    _add_layers_to_project(gpkg_path, info[1], project)
+    QgsExpressionContextUtils.setProjectVariable(
+        project, PROJECT_VAR_SECTION_NAME, info[1])
+    return gpkg_path
